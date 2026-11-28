@@ -49,7 +49,10 @@ jobs:
   # covered three times over by the matrix above.
   webkit:
     name: review loop on WebKit (#110)
-    runs-on: ubuntu-latest
+    # Pinned, not ubuntu-latest: `playwright install --with-deps webkit` apt-installs a package list written
+    # for Ubuntu 24.04 (libicu74, libvpx9, libx264-164), which a newer image cannot satisfy (exit 100).
+    # Unpin when the Playwright package is upgraded to a version whose deps list knows the newer image.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
       - name: Setup .NET 10

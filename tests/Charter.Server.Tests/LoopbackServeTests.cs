@@ -48,8 +48,10 @@ public class LoopbackServeTests
             Assert.Contains(PlanHeadingText, body); // the rendered plan content is served
             Assert.Contains(Marker, body);          // with the serve-time SDK injected
 
-            // (b) A GET WITHOUT the capability key is rejected (non-200).
-            using var unkeyedResponse = await client.GetAsync(server.Address);
+            // (b) A GET WITHOUT the capability key is rejected (non-200). A FRESH client: the first one now
+            // holds the session cookie the keyed load set (Charter #273), which would rightly authorize it.
+            using var keylessClient = new HttpClient();
+            using var unkeyedResponse = await keylessClient.GetAsync(server.Address);
             Assert.NotEqual(HttpStatusCode.OK, unkeyedResponse.StatusCode);
 
             // (c) A raw ../ traversal request line is rejected (non-200). Defense-in-depth only.
