@@ -62,6 +62,8 @@ review it in the browser.
   launching a browser. `--keep-annotations` restores notes Charter judged to belong to a *different*
   document at this path — when none of their anchors resolve, they are set aside and reported rather than
   shown against prose they were never written about; this is how you get them back if that call was wrong.
+  A relative link to a file in the plan's directory or below opens from the page (a `.md` file renders
+  read-only); `render`, `review` and `handoff` warn about local links the page cannot follow, such as `../`.
 - `charter poll [<plan.charter.md>] [--apply] [--wait] [--watch [--for 45m]]` /
   `charter resolve <plan.charter.md> [--apply-stale-answers]` — drain the running review session's
   annotations and `:::question` answers, folding each answer **inline into the `.charter.md`**

@@ -290,6 +290,21 @@ So for each warning, and for each deferral that *does* name an issue:
 The point is that the **absence** of tracking becomes a decision the reviewer is asked to make, rather than
 a silence they have to notice.
 
+#### Links to other files
+
+The review page follows a relative link to a file **in the plan's directory or below it**: a `.md` file
+opens as a read-only rendered page, anything else is served as-is. It cannot follow a link that climbs
+above the plan's directory (`../decisions/0002-foo.md`), a root-absolute path, a `file:` URL or a missing
+file, and `render` / `review` / `handoff` warn about each one:
+
+```
+charter review: warning: 1 local link(s) will not open from the review page:
+  line 12: ../decisions/0002-foo.md -- it climbs above the plan's directory, which is all the review server serves
+```
+
+The link is still correct on GitHub and in the handoff, so you need not change it. If the reviewer must
+open it from the page, link a file under the plan's directory, or write the path as inline code.
+
 ### 3. HANDOFF — `charter export` (optional) then `charter handoff`
 
 Optionally capture a shareable snapshot of the approved plan:

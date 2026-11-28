@@ -21,10 +21,9 @@ namespace Charter.Server.Tests;
 /// records to this author's log.
 /// </summary>
 /// <remarks>
-/// The one route added here is <c>GET /api/review-log</c>, which serves a PROJECTION the server computed. The
-/// absence of a static-file branch is asserted directly (<see cref="ReviewLogFiles_AreNeverServedOverHttp"/>):
-/// the confinement root is the plan's own DIRECTORY, so a static branch would make every sibling file under
-/// <c>docs/plans/</c> a key-gated HTTP-readable resource in one line.
+/// The one route added here is <c>GET /api/review-log</c>, which serves a PROJECTION the server computed. Since
+/// Charter #273 the server serves files a plan links to from its own directory, but never a review log's raw
+/// records — asserted directly by <see cref="ReviewLogFiles_AreNeverServedOverHttp"/>.
 /// </remarks>
 [Trait("Category", "ReviewLogPanel")]
 public class ReviewLogPanelTests : IDisposable
@@ -291,16 +290,16 @@ public class ReviewLogPanelTests : IDisposable
         using var server = StartServer(plan, Alice, out var session);
         using var client = new HttpClient();
 
+        // A review log is never served raw: its records reach the page only as the server's projection.
         var relative = Path.GetFileName(alice.ReviewDirectory) + "/" + Path.GetFileName(alice.LogPath);
-        foreach (var path in new[] { relative, "secrets.txt" })
-        {
-            var body = await client.GetStringAsync(new Uri(server.Address, path + "?key=" + session.Key.Value));
+        using var log = await client.GetAsync(new Uri(server.Address, relative + "?key=" + session.Key.Value));
+        Assert.Equal(HttpStatusCode.NotFound, log.StatusCode);
+        Assert.DoesNotContain("\"op\":\"create\"", await log.Content.ReadAsStringAsync(), StringComparison.Ordinal);
 
-            // Every path under the root renders the PLAN; nothing serves a file's bytes.
-            Assert.Contains("Charter Team Review Plan", body, StringComparison.Ordinal);
-            Assert.DoesNotContain("SIBLING-FILE-CONTENT", body, StringComparison.Ordinal);
-            Assert.DoesNotContain("\"op\":\"create\"", body, StringComparison.Ordinal);
-        }
+        // An ordinary sibling IS served since Charter #273, so a plan's relative links open. That is the
+        // trade #273 made deliberately: the key holder may read the plan's directory, never a review log.
+        var siblingBody = await client.GetStringAsync(new Uri(server.Address, "secrets.txt?key=" + session.Key.Value));
+        Assert.Equal("SIBLING-FILE-CONTENT", siblingBody);
     }
 
     // ---- the panel's actions append records --------------------------------------------------------------

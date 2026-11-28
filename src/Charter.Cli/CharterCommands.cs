@@ -326,6 +326,40 @@ internal static class CharterCommands
                 + "is the decision to put in front of the reviewer -- file it, or ask them in a :::question.");
     }
 
+    // The local-link lint (Charter #273). `charter review` serves the plan's directory and below, nothing else,
+    // so a link that climbs above it, a root-absolute path, a file: URL or a missing file cannot open from the
+    // review page. Before this the click landed on a blank tab with no hint why. A warning only: the link is
+    // still right on GitHub, in an editor and in the handoff.
+    private static void WarnOnUnservableLinks(string verb, string markdown, string planPath)
+    {
+        IReadOnlyList<UnservableLink> links;
+        try
+        {
+            links = LocalLinkLint.Find(markdown, Path.GetDirectoryName(Path.GetFullPath(planPath)) ?? ".");
+        }
+        catch (Exception)
+        {
+            return;
+        }
+
+        if (links.Count == 0)
+        {
+            return;
+        }
+
+        // ASCII only, so the message is byte-stable across the Win/macOS/Linux console encodings CI runs on.
+        Console.Error.WriteLine(
+            $"charter {verb}: warning: {links.Count} local link(s) will not open from the review page:");
+        foreach (var link in links)
+        {
+            Console.Error.WriteLine($"  line {link.SourceLine}: {link.Target} -- {link.Reason}");
+        }
+
+        Console.Error.WriteLine(
+            "  The review server serves only the plan's directory and below. Link a file there, or write the "
+                + "path as inline code (`docs/decisions/0002-foo.md`).");
+    }
+
     // The nested-directive lint (Charter #203): a ::: container that the RENDERER draws live but the BLOCK
     // MODEL cannot see, because BlockDocument.Parse yields top-level nodes only. The reviewer is shown a real
     // :::question form; needsHuman reads false, the flatten emits its raw JSON body as prose, and no answer to
@@ -420,6 +454,7 @@ internal static class CharterCommands
             WarnOnWrongTypedFields("render", markdown);
             WarnOnUntrackedDeferrals("render", markdown);
             WarnOnNestedDirectives("render", markdown);
+            WarnOnUnservableLinks("render", markdown, inputPath);
             string html = CharterRenderer.Render(markdown);
 
             string? outputDir = Path.GetDirectoryName(Path.GetFullPath(outputPath));
@@ -663,6 +698,7 @@ internal static class CharterCommands
             WarnOnWrongTypedFields("handoff", markdown);
             WarnOnUntrackedDeferrals("handoff", markdown);
             WarnOnNestedDirectives("handoff", markdown);
+            WarnOnUnservableLinks("handoff", markdown, inputPath);
 
             // BEFORE the write, never after (Charter #186). An --answers entry naming a value this plan's own
             // schema forbids is not a plan defect, it is a bad INVOCATION -- the same class as the unparseable
@@ -1236,6 +1272,7 @@ internal static class CharterCommands
             WarnOnWrongTypedFields("review", planMarkdown);
             WarnOnUntrackedDeferrals("review", planMarkdown);
             WarnOnNestedDirectives("review", planMarkdown);
+            WarnOnUnservableLinks("review", planMarkdown, inputPath);
 
             // The session confines the served root to the plan's directory and mints a per-session capability
             // key; ReviewServer serves the rendered + SDK-injected plan on a loopback ephemeral port and gates

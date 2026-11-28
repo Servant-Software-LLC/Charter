@@ -791,9 +791,10 @@ Comments also become **per-author append-only JSONL** records in `<plan>.review/
 the plan, so review travels by git instead of dying in a machine-local sidecar. Normative design:
 `docs/plans/03-git-mediated-team-review.md` — cite it, don't restate it. The code surface:
 
-- `GET /api/review-log` — every author's logs, folded and projected **server-side**. There is deliberately
-  **no static-file branch** for `.review/`: the confinement root is the plan's own directory, so one would make
-  every sibling file under `docs/plans/` a key-gated HTTP-readable resource.
+- `GET /api/review-log` — every author's logs, folded and projected **server-side**. A `.review/` path is
+  **never served as a file**, even though Charter #273 made the server serve the other files a plan links to
+  from its own directory (markdown rendered read-only, no SDK, a no-script CSP; dot-paths withheld too). The
+  key holder may read the plan's directory; a review log reaches the page only as this projection.
 - `POST /api/{key}/annotations/{id}/resolve` — appends a `resolve` record. Open to anyone (review is
   collaborative) and always attributed; `retract` (the existing `/delete`) is refused for anyone but the
   comment's own author. Orthogonal to the round hand-off: a resolve settles one comment forever, a hand-off

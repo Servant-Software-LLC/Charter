@@ -513,19 +513,49 @@ public sealed class ReviewServer : IReviewServer
         var response = context.Response;
 
         // Gate 1 — capability key. The key rides the ?key= query string (the capability-URL pattern), so
-        // a process that merely guesses the ephemeral port still cannot read the served plan.
-        if (!_session.Key.Matches(request.QueryString["key"]))
+        // a process that merely guesses the ephemeral port still cannot read the served plan. A followed LINK
+        // carries no query string (Charter #273), so a keyed page load also sets a per-session cookie, and a
+        // read-only page GET may present that instead. Only these GETs honour it: every /api route still
+        // demands the key in its path or query, so the cookie widens no state-changing route.
+        var queryKey = request.QueryString["key"];
+        var keyedByQuery = _session.Key.Matches(queryKey);
+        if (!keyedByQuery && !_session.Key.Matches(request.Cookies[KeyCookieName(request)]?.Value))
         {
             response.StatusCode = (int)HttpStatusCode.Unauthorized;
+            WriteReason(response, "This review page needs its capability key. Open the URL `charter review` "
+                + "printed (it ends in ?key=...).");
             return;
         }
 
-        // Gate 2 — path confinement (defense-in-depth; the authoritative proof is the unit test). The
-        // transport normalizes ../ away, so this mainly rejects paths that canonicalize outside the root.
+        // Gate 2 — path confinement. The transport normalizes ../ away, so this mainly rejects paths that
+        // canonicalize outside the root.
         var requestPath = Uri.UnescapeDataString(request.Url?.AbsolutePath ?? "/").TrimStart('/');
-        if (requestPath.Length > 0 && PathConfinement.Resolve(_session.Root, requestPath) is null)
+        var resolved = requestPath.Length == 0 ? _session.SourcePath : PathConfinement.Resolve(_session.Root, requestPath);
+        if (resolved is null)
         {
             response.StatusCode = (int)HttpStatusCode.Forbidden;
+            return;
+        }
+
+        if (keyedByQuery)
+        {
+            // SameSite=Strict: only a navigation from this same site carries it, so a link on a foreign page
+            // cannot ride the reviewer's session. HttpOnly: the page's own script never needs to read it.
+            response.Headers["Set-Cookie"] =
+                $"{KeyCookieName(request)}={queryKey}; Path=/; HttpOnly; SameSite=Strict";
+        }
+
+        if (!string.Equals(Path.GetFullPath(resolved), _session.SourcePath, PathComparison))
+        {
+            if (IsWithheld(requestPath))
+            {
+                response.StatusCode = (int)HttpStatusCode.NotFound;
+                WriteReason(response, $"Not served: {requestPath}\n\nReview logs and dot-paths are never "
+                    + "served as files; the review panel shows the review state.");
+                return;
+            }
+
+            ServeLinkedFile(response, resolved, requestPath);
             return;
         }
 
@@ -552,6 +582,94 @@ public sealed class ReviewServer : IReviewServer
         response.ContentLength64 = payload.Length;
         response.OutputStream.Write(payload, 0, payload.Length);
     }
+
+    /// <summary>
+    /// Serve a file the plan LINKS to (Charter #273), inside the confined root. Markdown is rendered read-only
+    /// — no annotation SDK, since annotations anchor to the plan under review, not to its neighbours — and
+    /// anything else is served as bytes. Every linked file gets <see cref="LinkedFileCsp"/>, which runs no
+    /// script at all, so a linked HTML or SVG file cannot act with this origin's authority.
+    /// </summary>
+    private static void ServeLinkedFile(HttpListenerResponse response, string fullPath, string requestPath)
+    {
+        if (!File.Exists(fullPath))
+        {
+            response.StatusCode = (int)HttpStatusCode.NotFound;
+            WriteReason(response, $"Not found: {requestPath}\n\nThe review server serves only the plan's "
+                + "directory and the files below it. A link that climbs above it (../) cannot be followed from "
+                + "the review page; `charter review` warns about such links when it starts.");
+            return;
+        }
+
+        byte[] payload;
+        string contentType;
+        if (fullPath.EndsWith(".md", StringComparison.OrdinalIgnoreCase))
+        {
+            var title = Path.GetFileName(fullPath) + " · Charter review (read-only)";
+            payload = Encoding.UTF8.GetBytes(CharterRenderer.Render(File.ReadAllText(fullPath), null, title));
+            contentType = "text/html; charset=utf-8";
+        }
+        else
+        {
+            payload = File.ReadAllBytes(fullPath);
+            contentType = ContentTypeFor(fullPath);
+        }
+
+        response.Headers["Content-Security-Policy"] = LinkedFileCsp;
+        response.Headers["Referrer-Policy"] = "no-referrer";
+        response.Headers["X-Content-Type-Options"] = "nosniff";
+        response.StatusCode = (int)HttpStatusCode.OK;
+        response.ContentType = contentType;
+        response.ContentLength64 = payload.Length;
+        response.OutputStream.Write(payload, 0, payload.Length);
+    }
+
+    /// <summary>
+    /// A path under the root that is never served as a file even though it is inside the confinement: anything
+    /// under a review-log directory (<c>*.review/</c>), whose records reach the page only as the server's
+    /// projection (<c>GET /api/review-log</c>), and any dot-segment (<c>.git</c>, <c>.env</c>), which a plan has
+    /// no reason to link to.
+    /// </summary>
+    private static bool IsWithheld(string requestPath)
+    {
+        var segments = requestPath.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+        for (var i = 0; i < segments.Length; i++)
+        {
+            var segment = segments[i];
+            if (segment.StartsWith('.')
+                || (i < segments.Length - 1
+                    && segment.EndsWith(ReviewLogPaths.DirectorySuffix, StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static string ContentTypeFor(string path) => Path.GetExtension(path).ToLowerInvariant() switch
+    {
+        ".html" or ".htm" => "text/html; charset=utf-8",
+        ".txt" or ".log" or ".csv" or ".yml" or ".yaml" or ".toml" or ".cs" or ".ts" or ".js" or ".py" or ".sh"
+            => "text/plain; charset=utf-8",
+        ".json" => "application/json; charset=utf-8",
+        ".png" => "image/png",
+        ".jpg" or ".jpeg" => "image/jpeg",
+        ".gif" => "image/gif",
+        ".webp" => "image/webp",
+        ".svg" => "image/svg+xml",
+        ".pdf" => "application/pdf",
+        _ => "application/octet-stream",
+    };
+
+    /// <summary>
+    /// The per-session key cookie's name. Cookies are scoped by host, not port, so every review server on
+    /// 127.0.0.1 shares one jar; the port in the name keeps two servers' keys apart.
+    /// </summary>
+    private static string KeyCookieName(HttpListenerRequest request) =>
+        "charter-key-" + request.LocalEndPoint.Port.ToString(CultureInfo.InvariantCulture);
+
+    private static StringComparison PathComparison =>
+        OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
 
     private async Task HandleApiAsync(HttpListenerContext context, string[] segments)
     {
@@ -1736,6 +1854,12 @@ public sealed class ReviewServer : IReviewServer
         "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; " +
         "connect-src 'self'; font-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
 
+    // A file the plan links to (Charter #273) runs NO script: default-src 'none' covers script-src, so a linked
+    // .html or .svg cannot reach the API or read the plan with this origin's authority.
+    private const string LinkedFileCsp =
+        "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; font-src 'self' data:; " +
+        "form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
+
     private static void WriteSecurityHeaders(HttpListenerResponse response)
     {
         response.Headers["Content-Security-Policy"] = ServedPageCsp;
@@ -1746,8 +1870,9 @@ public sealed class ReviewServer : IReviewServer
     /// <summary>
     /// Refuse a request with <paramref name="status"/> and a JSON body carrying <paramref name="message"/> — a
     /// reason the client can act on, not a bare status code. Used where the refusal is a CLIENT BUG worth
-    /// naming (an unknown annotation kind, Charter #79); the gate refusals (401/403) stay deliberately mute,
-    /// because an unauthorized caller is owed no detail.
+    /// naming (an unknown annotation kind, Charter #79); the API gate refusals (401/403) stay deliberately mute,
+    /// because an unauthorized caller is owed no detail. The PAGE's 401 carries only a generic hint (open the
+    /// printed URL), because a human following a stale link lands on it (Charter #273).
     /// </summary>
     private static void WriteError(HttpListenerResponse response, HttpStatusCode status, string message)
     {
