@@ -84,6 +84,11 @@ internal static class PollCommand
         var deadline = DateTimeOffset.UtcNow + budget;
         var drainedAnything = false;
 
+        // Charter #266: the answers this watch has already reported. Answers stay queued until --apply (or
+        // `resolve`) folds them in, so without a cursor every cycle re-reported them AND every long-poll woke at
+        // once on the non-empty queue: a busy loop of identical envelopes, ~300k lines in minutes.
+        var answersCursor = new AnswersCursor();
+
         // Ctrl-C must be a clean stop, not a kill: the current cycle is allowed to finish so a batch already
         // in flight is acknowledged rather than left to be re-delivered.
         var stopping = false;
@@ -94,7 +99,19 @@ internal static class PollCommand
         {
             while (!stopping && DateTimeOffset.UtcNow < deadline)
             {
-                var exit = Execute(input, sessionPath, url, wait: true, apply);
+                var cycleStarted = DateTimeOffset.UtcNow;
+                var exit = ExecuteAsync(input, sessionPath, url, wait: true, apply, answersCursor)
+                    .GetAwaiter().GetResult();
+
+                // Defense in depth (#266): a long-poll that returns at once with nothing new is a bug somewhere —
+                // an older server that ignores the cursor, or a wake signal left completed. Never spin on it:
+                // pace such a cycle to MinimumQuietCycle, so the worst case is one request a second, not
+                // thousands, against a server the reviewer is using.
+                var elapsed = DateTimeOffset.UtcNow - cycleStarted;
+                if (exit != ReviewExitCodes.Drained && elapsed < MinimumQuietCycle && !stopping)
+                {
+                    Thread.Sleep(MinimumQuietCycle - elapsed);
+                }
 
                 switch (exit)
                 {
@@ -139,9 +156,56 @@ internal static class PollCommand
         return drainedAnything ? ReviewExitCodes.Drained : ReviewExitCodes.CleanEmpty;
     }
 
+    /// <summary>The shortest a quiet <c>--watch</c> cycle may take; a faster one is paced (Charter #266).</summary>
+    internal static readonly TimeSpan MinimumQuietCycle = TimeSpan.FromSeconds(1);
+
     /// <summary>Run the verb synchronously (the System.CommandLine action is sync). Returns the exit code.</summary>
     public static int Execute(string? input, string? sessionPath, string? url, bool wait, bool apply)
-        => ExecuteAsync(input, sessionPath, url, wait, apply).GetAwaiter().GetResult();
+        => ExecuteAsync(input, sessionPath, url, wait, apply, answersCursor: null).GetAwaiter().GetResult();
+
+    /// <summary>
+    /// What a <c>--watch</c> has already reported of the answer queue (Charter #266). <see cref="Since"/> is the
+    /// server's answer total at the last report, sent back as <c>answersSince</c> so the long-poll waits for a
+    /// NEW answer; <see cref="Seen"/> is the fallback for a server too old to send a total.
+    /// </summary>
+    internal sealed class AnswersCursor
+    {
+        public long? Since { get; set; }
+
+        public HashSet<string> Seen { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// The answers in <paramref name="peeked"/> this watch has not reported yet, given the server's
+        /// <paramref name="total"/>. The pending buffer is append-only, so the new answers are its TAIL: the
+        /// last <c>total - Since</c>. A total below the cursor means a different store (a restarted server),
+        /// so everything in it is new.
+        /// </summary>
+        public IReadOnlyList<Answer> Unreported(IReadOnlyList<Answer> peeked, long? total)
+        {
+            if (total is { } t)
+            {
+                var fresh = Since is { } since && t >= since ? t - since : peeked.Count;
+                var take = (int)Math.Clamp(fresh, 0, peeked.Count);
+                return take == peeked.Count ? peeked : peeked.Skip(peeked.Count - take).ToArray();
+            }
+
+            return peeked.Where(answer => !Seen.Contains(Key(answer))).ToArray();
+        }
+
+        /// <summary>Record that <paramref name="reported"/> are on stdout, and advance to <paramref name="total"/>.</summary>
+        public void Advance(IReadOnlyList<Answer> reported, long? total)
+        {
+            Since = total;
+            foreach (var answer in reported)
+            {
+                Seen.Add(Key(answer));
+            }
+        }
+
+        // The decision itself: a re-answer to the same question with different values is news.
+        private static string Key(Answer answer)
+            => answer.QuestionId + "\u0001" + answer.Mode + "\u0001" + string.Join("\u0001", answer.Values ?? []);
+    }
 
     // Emitted at most once per process, on stderr only, when stdout is a terminal (Charter #144).
     private static bool _humanNoticeShown;
@@ -201,7 +265,7 @@ internal static class PollCommand
     internal static void ResetHumanNoticeForTests() => _humanNoticeShown = false;
 
     private static async Task<int> ExecuteAsync(
-        string? input, string? sessionPath, string? url, bool wait, bool apply)
+        string? input, string? sessionPath, string? url, bool wait, bool apply, AnswersCursor? answersCursor)
     {
         NoticeIfAHumanIsWatching(apply);
 
@@ -257,8 +321,16 @@ internal static class PollCommand
         // reported but NOT removed — so a plain poll can never strand an answer with no durable home; they are
         // removed server-side only after a successful --apply commit (§1.6). A drain that could not complete
         // reports an Error (never a silent empty), so a transient failure is not mistaken for "nothing queued".
-        var annotations = await client.DrainAnnotationsAsync(wait, drainCts.Token).ConfigureAwait(false);
+        var annotations = await client
+            .DrainAnnotationsAsync(wait, answersCursor?.Since, drainCts.Token)
+            .ConfigureAwait(false);
         var answers = await client.PeekAnswersAsync(drainCts.Token).ConfigureAwait(false);
+
+        // A one-shot poll reports every queued answer, as it always has. A --watch reports only the ones it has
+        // not reported before (Charter #266); --apply below still applies the whole peeked queue.
+        var reportedAnswers = answersCursor is null
+            ? answers.Items
+            : answersCursor.Unreported(answers.Items, answers.Total);
 
         // The reviewer's explicit round HAND-OFF ("Send to agent" in the review page), read AFTER the drain so
         // a hand-off made while a --wait poll was outstanding is reported by the very cycle it woke. Like the
@@ -319,7 +391,14 @@ internal static class PollCommand
                 : annotations.Items;
 
             Console.WriteLine(
-                PollEnvelope.Serialize(resolution.Session, reported, answers.Items, drainError, submission));
+                PollEnvelope.Serialize(resolution.Session, reported, reportedAnswers, drainError, submission));
+        }
+
+        // Advanced only on a clean peek: a failed one says nothing about what is queued, and the cycle after it
+        // must report from the same point.
+        if (answers.Error is null)
+        {
+            answersCursor?.Advance(reportedAnswers, answers.Total);
         }
 
         // #117 — the annotations are now on stdout, so the batch is safe to release. Ordering is the whole
@@ -393,7 +472,7 @@ internal static class PollCommand
         // A reviewer's round hand-off counts as something arriving even when both queues are empty (they may
         // already have been drained): "the human says this round is done" is exactly what the agent is
         // waiting for, so it must not be reported as a clean-empty nothing-happened.
-        return annotations.Items.Count + answers.Items.Count >= 1 || submission is not null
+        return annotations.Items.Count + reportedAnswers.Count >= 1 || submission is not null
             ? ReviewExitCodes.Drained
             : ReviewExitCodes.CleanEmpty;
     }

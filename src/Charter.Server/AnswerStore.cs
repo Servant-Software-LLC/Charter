@@ -42,6 +42,17 @@ public sealed class AnswerStore
     /// </summary>
     private void SyncSignalLocked() => _pendingSignal.Sync(_pending.Count > 0);
 
+    // Charter #266 — how many answers this store has EVER accepted. Monotonic (a commit never lowers it), so
+    // it is a cursor: the pending buffer always holds the answers numbered [Total - Count, Total), and a
+    // watcher that has reported up to N needs only the ones past N. Without it the long-poll could only ask
+    // "is anything queued?", and an answer that is reported but not yet applied stays queued — so every wait
+    // returned at once and `poll --watch` re-emitted the same answer hundreds of thousands of times.
+    private long _total;
+
+    // Completed by the NEXT Enqueue, then replaced — the edge a cursor-carrying wait blocks on. Distinct from
+    // the level-triggered _pendingSignal, which stays the contract for a wait that carries no cursor.
+    private TaskCompletionSource _nextEnqueue = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
     /// <summary>
     /// Append an answer to the pending buffer. Safe to call concurrently with <see cref="Peek"/> and
     /// <see cref="CommitFront(int)"/>; no enqueued answer may be lost.
@@ -53,7 +64,36 @@ public sealed class AnswerStore
         lock (_gate)
         {
             _pending.Add(answer);
+            _total++;
             SyncSignalLocked();
+
+            var fired = _nextEnqueue;
+            _nextEnqueue = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            fired.TrySetResult();
+        }
+    }
+
+    /// <summary>
+    /// The pending answers and the store's <see cref="Total"/> read in ONE critical section, so a caller can
+    /// tell exactly which of them are past its cursor (Charter #266): the last <c>Total - cursor</c> of them.
+    /// </summary>
+    public (IReadOnlyList<Answer> Answers, long Total) PeekWithTotal()
+    {
+        lock (_gate)
+        {
+            return (_pending.Count == 0 ? Array.Empty<Answer>() : _pending.ToArray(), _total);
+        }
+    }
+
+    /// <summary>How many answers this store has ever accepted — the cursor a watcher carries (Charter #266).</summary>
+    public long Total
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _total;
+            }
         }
     }
 
@@ -164,5 +204,42 @@ public sealed class AnswerStore
         }
 
         return await PendingSignal.AwaitAsync(signalTask, timeout, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The cursor-carrying long-poll wait (Charter #266): <c>true</c> as soon as the store has accepted an
+    /// answer past <paramref name="since"/> — whether or not earlier ones are still queued — or <c>false</c>
+    /// once <paramref name="timeout"/> elapses. A queued answer the caller has ALREADY reported does not wake
+    /// it, which is the whole fix: it is waiting for news, not for the queue to be non-empty.
+    /// </summary>
+    /// <param name="since">The <see cref="Total"/> the caller has already reported up to.</param>
+    /// <param name="timeout">How long to wait for a new answer.</param>
+    /// <param name="cancellationToken">Cancels the outstanding wait.</param>
+    public async Task<bool> WaitForNewAsync(long since, TimeSpan timeout, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            Task next;
+            lock (_gate)
+            {
+                // A total BELOW the cursor means the cursor is from another store — a restarted server whose
+                // count began again. Everything here is news to that caller.
+                if (_total > since || (_total < since && _total > 0))
+                {
+                    return true;
+                }
+
+                next = _nextEnqueue.Task;
+            }
+
+            try
+            {
+                await next.WaitAsync(timeout, cancellationToken).ConfigureAwait(false);
+            }
+            catch (TimeoutException)
+            {
+                return false;
+            }
+        }
     }
 }

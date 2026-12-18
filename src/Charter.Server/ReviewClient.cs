@@ -183,10 +183,20 @@ public sealed class ReviewClient : IDisposable
     /// tell a genuinely empty queue apart from a drain that could not complete and never proceeds on a false
     /// "nothing queued" (§DA-weak-4).
     /// </summary>
-    public async Task<DrainOutcome<Annotation>> DrainAnnotationsAsync(bool wait, CancellationToken cancellationToken)
+    public Task<DrainOutcome<Annotation>> DrainAnnotationsAsync(bool wait, CancellationToken cancellationToken)
+        => DrainAnnotationsAsync(wait, answersSince: null, cancellationToken);
+
+    /// <summary>
+    /// <see cref="DrainAnnotationsAsync(bool, CancellationToken)"/> carrying the answers cursor (Charter #266):
+    /// under <paramref name="wait"/>, only an answer past <paramref name="answersSince"/> wakes the long-poll, so
+    /// an answer this caller already reported (and has not applied) no longer returns every wait at once.
+    /// </summary>
+    public async Task<DrainOutcome<Annotation>> DrainAnnotationsAsync(
+        bool wait, long? answersSince, CancellationToken cancellationToken)
     {
         var route = wait
             ? $"api/poll?key={Escaped(_key)}"
+                + (answersSince is { } since ? "&answersSince=" + since.ToString(CultureInfo.InvariantCulture) : string.Empty)
             : $"api/poll?key={Escaped(_key)}&wait=0";
         return await DrainAsync<Annotation>(route, "annotations", cancellationToken).ConfigureAwait(false);
     }
@@ -344,7 +354,21 @@ public sealed class ReviewClient : IDisposable
                 }
             }
 
-            return DrainOutcome<T>.Success(items) with { Sequence = sequence };
+            // #266 — the answers peek's cursor, on the same header pattern. Absent on an older server.
+            long? total = null;
+            if (response.Headers.TryGetValues(ReviewServer.AnswersTotalHeader, out var totals))
+            {
+                foreach (var value in totals)
+                {
+                    if (long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+                    {
+                        total = parsed;
+                        break;
+                    }
+                }
+            }
+
+            return DrainOutcome<T>.Success(items) with { Sequence = sequence, Total = total };
         }
         catch (HttpRequestException ex)
         {

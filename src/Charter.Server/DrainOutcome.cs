@@ -18,6 +18,12 @@ public sealed record DrainOutcome<T>(IReadOnlyList<T> Items, string? Error)
     /// </summary>
     public long Sequence { get; init; }
 
+    /// <summary>
+    /// For an answers peek: the store's total-ever-accepted count, the cursor a watcher passes back as
+    /// <c>answersSince</c> (Charter #266). <see langword="null"/> when the server predates it.
+    /// </summary>
+    public long? Total { get; init; }
+
     /// <summary>True when the drain could not complete — the queue state is unknown, not empty.</summary>
     public bool Failed => Error is not null;
 

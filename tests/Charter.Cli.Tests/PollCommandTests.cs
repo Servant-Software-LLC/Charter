@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net;
@@ -276,6 +277,69 @@ public class PollCommandTests
         }
         finally
         {
+            if (review is not null)
+            {
+                TryKill(review);
+            }
+
+            TryDeleteDir(stateDir);
+            TryDelete(planPath);
+        }
+    }
+
+    /// <summary>
+    /// Charter #266: <c>poll --watch</c> WITHOUT <c>--apply</c> busy-looped once an answer was queued. Answers stay
+    /// queued until applied, the long-poll woke at once on any queued answer, and every cycle re-reported it —
+    /// 200k+ identical envelopes. The watch must report each answer ONCE, keep long-polling while it stays queued,
+    /// and still report a later answer once.
+    /// </summary>
+    [Fact]
+    public async Task Poll_Watch_WithoutApply_ReportsEachAnswerOnce_AndDoesNotSpin()
+    {
+        var stateDir = NewTempDir();
+        var planPath = WriteTempPlan(QuestionPlan);
+        Process? review = null;
+        Process? watch = null;
+        try
+        {
+            (review, var url) = await StartReviewAsync(stateDir, planPath);
+            await PostAnswerAsync(url, "q-theme", new[] { "A" });
+
+            watch = Process.Start(MakeStartInfo(stateDir, "poll", "--url", url, "--watch", "--for", "1h"))
+                ?? throw new XunitException("Failed to start charter poll --watch.");
+            var stdOut = watch.StandardOutput.ReadToEndAsync();
+            var stdErr = watch.StandardError.ReadToEndAsync();
+
+            // Long enough for a spinning watch to emit thousands of envelopes; a correct one is parked in a
+            // long-poll the whole time.
+            await Task.Delay(TimeSpan.FromSeconds(4));
+            await PostAnswerAsync(url, "q-theme", new[] { "B" });
+            await Task.Delay(TimeSpan.FromSeconds(3));
+
+            TryKill(watch);
+            var lines = (await stdOut).Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            _ = await stdErr;
+
+            var reported = new List<string>();
+            foreach (var line in lines)
+            {
+                using var envelope = JsonDocument.Parse(line);
+                foreach (var answer in envelope.RootElement.GetProperty("answers").EnumerateArray())
+                {
+                    reported.Add(answer.GetProperty("values")[0].GetString()!);
+                }
+            }
+
+            Assert.True(lines.Length <= 4, $"the watch emitted {lines.Length} envelopes in 7 seconds; it is spinning.");
+            Assert.Equal(new[] { "A", "B" }, reported);
+        }
+        finally
+        {
+            if (watch is not null)
+            {
+                TryKill(watch);
+            }
+
             if (review is not null)
             {
                 TryKill(review);

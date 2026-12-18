@@ -384,6 +384,10 @@ Put the drains together and iterate until the plan is approved:
    charter poll plan.charter.md --watch --apply
    ```
 
+   Without `--apply`, a `--watch` reports each answer **once** and leaves it queued for `charter resolve`
+   (or a later `--apply`); it does not report it again on every cycle. Before 0.30.0 it did, thousands of
+   times a minute (#266), so if you are on an older Charter, always pass `--apply` with `--watch`.
+
    Do **not** hand-roll `until charter poll --wait; do :; done`. A harness that kills the shell at its
    command timeout kills it mid-drain, and while the batch is now re-delivered rather than lost (#117), the
    loop simply stops and the reviewer is left talking to nobody. `--watch` is the supported shape.
