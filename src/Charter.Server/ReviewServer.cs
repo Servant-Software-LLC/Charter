@@ -51,6 +51,15 @@ public sealed class ReviewServer : IReviewServer
     // when one is already queued, so this only bounds an otherwise-idle wait.
     private static readonly TimeSpan PollTimeout = TimeSpan.FromSeconds(30);
 
+    // Charter #233: how many /api/poll long-polls may be PARKED at once. The listener cannot see a client go
+    // away, so a parked wait holds its socket for the whole PollTimeout even after the caller has reset the
+    // connection. A client that drops long-polls quickly — a killed or looping `poll --watch` — piled them up
+    // until the process ran out of descriptors and aborted with exit 134, reproduced at ~10k open sockets
+    // within 30s. One agent needs one wait; the cap leaves room for a few. A poll over the cap is answered at
+    // once, as a `wait=0` drain, so it is never refused and nothing queued is withheld.
+    internal const int MaxParkedPolls = 4;
+    private readonly SemaphoreSlim _parkedPolls = new(MaxParkedPolls, MaxParkedPolls);
+
     // How often the /events stream beats when nothing is changing: it emits a keep-alive comment AND re-checks
     // both best-effort file watches (Charter #88, #92). Per-server rather than a constant only so a test can
     // prove the re-check reaches the client without spending three real beats — production always gets 15s.
@@ -1009,15 +1018,27 @@ public sealed class ReviewServer : IReviewServer
         // empty). The browser SDK never sends it, so the default long-poll and every existing test are
         // unchanged; `charter poll` uses wait=0 for its non-blocking drain and omits it only under --wait.
         var immediate = string.Equals(context.Request.QueryString["wait"], "0", StringComparison.Ordinal);
-        if (!immediate)
+        var parked = !immediate && _parkedPolls.Wait(0);
+        if (parked)
         {
             try
             {
-                await WaitForReviewWorkAsync(_shutdown.Token).ConfigureAwait(false);
+                // `answersSince=N` (Charter #266): the caller has already REPORTED the first N answers, so only an
+                // answer past N wakes it. Without a cursor the old contract holds — any queued answer wakes.
+                long? answersSince = long.TryParse(
+                    context.Request.QueryString["answersSince"], NumberStyles.None, CultureInfo.InvariantCulture,
+                    out var since)
+                    ? since
+                    : null;
+                await WaitForReviewWorkAsync(answersSince, _shutdown.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
                 // The server is shutting down; return whatever is currently drained (typically empty).
+            }
+            finally
+            {
+                _parkedPolls.Release();
             }
         }
 
@@ -1060,7 +1081,7 @@ public sealed class ReviewServer : IReviewServer
     /// DECISIONS, the highest-value signal Charter carries, were also its slowest: an answer woke nothing and
     /// sat queued until this timeout expired.
     /// </summary>
-    private async Task WaitForReviewWorkAsync(CancellationToken cancellationToken)
+    private async Task WaitForReviewWorkAsync(long? answersSince, CancellationToken cancellationToken)
     {
         // One shared window: each wait carries the same timeout, so when the first to settle reports "nothing"
         // the window has elapsed for all three. Cancelling on the way out releases the losers' timers at once
@@ -1073,7 +1094,9 @@ public sealed class ReviewServer : IReviewServer
         using var listening = _presence.BeginWait();
 
         var annotations = _store.WaitForPendingAsync(PollTimeout, window.Token);
-        var answers = _answers.WaitForPendingAsync(PollTimeout, window.Token);
+        var answers = answersSince is { } cursor
+            ? _answers.WaitForNewAsync(cursor, PollTimeout, window.Token)
+            : _answers.WaitForPendingAsync(PollTimeout, window.Token);
         var handoff = _handoff.WaitForPendingAsync(PollTimeout, window.Token);
 
         try
@@ -1598,8 +1621,20 @@ public sealed class ReviewServer : IReviewServer
         // PEEK, don't remove (§1.6): report the queued answers but leave them in the store so a plain poll can
         // never strand one. They are removed only by a subsequent /answers/ack after a durable inline write.
         // A non-destructive read needs no requeue-on-write-failure — a dropped write loses nothing.
-        WriteJson(response, JsonSerializer.Serialize(_answers.Peek(), AnnotationApi.JsonOptions));
+        //
+        // The store's total rides a header (Charter #266), exactly as the drain sequence does (#117): the body
+        // stays the bare array every consumer parses, and a watcher reads the cursor it passes back as
+        // /api/poll?answersSince=.
+        var (pending, total) = _answers.PeekWithTotal();
+        response.Headers[AnswersTotalHeader] = total.ToString(CultureInfo.InvariantCulture);
+        WriteJson(response, JsonSerializer.Serialize(pending, AnnotationApi.JsonOptions));
     }
+
+    /// <summary>
+    /// The answer store's <see cref="AnswerStore.Total"/> on <c>GET /api/answers</c> — the cursor a
+    /// <c>poll --watch</c> carries into its next <c>/api/poll?answersSince=</c> (Charter #266).
+    /// </summary>
+    public const string AnswersTotalHeader = "X-Charter-Answers-Total";
 
     private void HandleAnnotationsAck(HttpListenerContext context, string keyFromPath)
     {

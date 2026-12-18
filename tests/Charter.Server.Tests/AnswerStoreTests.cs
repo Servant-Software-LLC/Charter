@@ -238,4 +238,44 @@ public class AnswerStoreTests
         Mode: index % 2 == 0 ? "single-select" : "multi-select",
         Values: new List<string> { "value-" + index },
         Target: index % 2 == 0 ? "human" : "agent");
+
+    // ---- Charter #266: the cursor-carrying wait ------------------------------------------------------------
+
+    [Fact]
+    public async Task WaitForNew_DoesNotWake_OnAnAnswerAlreadyReported()
+    {
+        var store = new AnswerStore();
+        store.Enqueue(new Answer("q", "single", new[] { "A" }, "human"));
+
+        Assert.Equal(1, store.Total);
+        Assert.True(await store.WaitForPendingAsync(TimeSpan.FromMilliseconds(50), CancellationToken.None));
+        Assert.False(await store.WaitForNewAsync(1, TimeSpan.FromMilliseconds(200), CancellationToken.None));
+        Assert.True(await store.WaitForNewAsync(0, TimeSpan.FromMilliseconds(50), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task WaitForNew_WakesOnTheNextEnqueue_AndTheTotalSurvivesACommit()
+    {
+        var store = new AnswerStore();
+        store.Enqueue(new Answer("q", "single", new[] { "A" }, "human"));
+
+        var waiting = store.WaitForNewAsync(1, TimeSpan.FromSeconds(10), CancellationToken.None);
+        Assert.False(waiting.IsCompleted);
+        store.Enqueue(new Answer("q", "single", new[] { "B" }, "human"));
+        Assert.True(await waiting);
+
+        store.CommitFront(2);
+        var (pending, total) = store.PeekWithTotal();
+        Assert.Empty(pending);
+        Assert.Equal(2, total);
+    }
+
+    [Fact]
+    public async Task WaitForNew_TreatsACursorAheadOfTheStore_AsANewStore()
+    {
+        var store = new AnswerStore();
+        store.Enqueue(new Answer("q", "single", new[] { "A" }, "human"));
+
+        Assert.True(await store.WaitForNewAsync(5, TimeSpan.FromMilliseconds(50), CancellationToken.None));
+    }
 }

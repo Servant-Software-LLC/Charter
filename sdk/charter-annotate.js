@@ -2363,7 +2363,7 @@ window.CharterAnnotate = (function () {
       style: style, panel: panel, title: title, list: list, send: send, hint: hint,
       commands: commands, installCommand: null, drainCommand: null, drainNote: null,
       breakdownCommand: null, breakdownNote: null,
-      status: status, toggle: toggle, overlay: overlay, banner: null,
+      status: status, toggle: toggle, overlay: overlay, banner: null, lostBanner: null,
       // The quarantine notice is built on demand (renderStaleQueue) and lives inside the panel, so disposing
       // the panel disposes it. It is never in the saved artifact — invariant 1 — like the rest of this chrome.
       stale: null
@@ -4575,6 +4575,45 @@ window.CharterAnnotate = (function () {
     state.ui.banner = banner;
   }
 
+  // ---- the review server went away (Charter #233) ----------------------------------------
+  // EventSource reconnects on its own, so one error is not news: a server restarting its stream, or a laptop
+  // waking, recovers within a retry. Only a stream that is STILL down after LOST_SERVER_GRACE_MS is reported.
+  // Without this a server that died mid-review left the page asserting "saved, not yet sent" for every answer,
+  // with nothing to say that nothing would ever send them. The saved work is safe either way: the server
+  // persists it, and `charter review` restores it on the next start — on a NEW port and key, which is why the
+  // banner says to start it again rather than offering to reconnect.
+  var LOST_SERVER_GRACE_MS = 5000;
+
+  function noticeServerLost(es) {
+    if (state.lostTimer || (state.ui && state.ui.lostBanner)) return;
+    state.lostTimer = setTimeout(function () {
+      state.lostTimer = null;
+      if (state.events !== es || es.readyState === 1 /* OPEN */) return;
+      showServerLostBanner();
+    }, LOST_SERVER_GRACE_MS);
+  }
+
+  function clearServerLost() {
+    if (state.lostTimer) { clearTimeout(state.lostTimer); state.lostTimer = null; }
+    if (state.ui && state.ui.lostBanner) {
+      if (state.ui.lostBanner.parentNode) state.ui.lostBanner.parentNode.removeChild(state.ui.lostBanner);
+      state.ui.lostBanner = null;
+      emit('server-restored', {});
+    }
+  }
+
+  function showServerLostBanner() {
+    if (!ensureUi() || state.ui.lostBanner) return;
+    var banner = make('div', 'charter-reload-banner', 'server-lost-banner');
+    banner.setAttribute('role', 'alert');
+    banner.appendChild(make('span', null, 'server-lost-text',
+      'The review server has stopped, so nothing more can be saved or sent from this page. Your saved notes '
+        + 'and answers are kept: run charter review on the plan again, and it opens a new page with them.'));
+    document.body.appendChild(banner);
+    state.ui.lostBanner = banner;
+    emit('server-lost', {});
+  }
+
   function openEvents() {
     if (typeof EventSource === 'undefined') return;   // SSE unavailable — non-fatal
     try {
@@ -4596,7 +4635,8 @@ window.CharterAnnotate = (function () {
         hydrate().then(function () { refreshRound(); });
       });
       es.onmessage = function (m) { emit('event', { data: m && m.data }); };
-      es.onerror = function () { emit('events-error', {}); };
+      es.onerror = function () { emit('events-error', {}); noticeServerLost(es); };
+      es.onopen = function () { clearServerLost(); };
       state.events = es;
     } catch (e) { /* SSE could not open — non-fatal, review still works pull-side */ }
   }
@@ -4693,7 +4733,8 @@ window.CharterAnnotate = (function () {
     clearSelection();
     clearMarkers();
     if (state.ui) {
-      var owned = [state.ui.style, state.ui.panel, state.ui.toggle, state.ui.overlay, state.ui.banner];
+      var owned = [state.ui.style, state.ui.panel, state.ui.toggle, state.ui.overlay, state.ui.banner,
+        state.ui.lostBanner];
       for (var i = 0; i < owned.length; i++) {
         if (owned[i] && owned[i].parentNode) owned[i].parentNode.removeChild(owned[i]);
       }
