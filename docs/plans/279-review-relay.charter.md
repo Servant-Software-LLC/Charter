@@ -142,9 +142,9 @@ whether the token still works, and `charter relay logout` removes it.
 |---|---|
 | `Charter.Cli` | The `--relay` flag on `review`. The new `relay` verb (`login`, `status`, `logout`), added to `CharterCommands.Commands`, `README.md` and `skills/charter/SKILL.md` in the same change. `charter sessions` lists the public URL. |
 | `Charter.Server` | The tunnel client: connect, register, replay requests on loopback, stream responses, reconnect. |
-| `Charter.Server` | `IsAllowedOrigin` accepts the relay's public origin as well, only for a relayed review and only that exact origin. |
-| `sdk/charter-annotate.js` | Its eleven root-relative `/api/...` and `/events` URLs are built from a base path that the server injects at serve time. The same script then works on loopback and behind the relay. |
-| `Charter.Server` | The key cookie's `Path` follows the same base path. |
+| `Charter.Server` | The server's own origin check is unchanged. The tunnel client translates a request from the relay's exact public origin to the loopback origin, and passes any other origin through as it came, so the server refuses it as it would on loopback. |
+| `sdk/charter-annotate.js` | Its nine root-relative `/api/...` and `/events` URLs are built from a base path. The script derives it from its own address: a URL under `/r/<id>/` that carries no key is a relayed page. The same script then works on loopback and behind the relay, and the server needs no change. |
+| `Charter.Server` | The tunnel client presents the key cookie itself on each replayed request and never sends a `Set-Cookie` up, so the browser holds no key cookie at all. The routes only the agent uses (drain, peek, acknowledge) are not reachable through the tunnel. |
 | New `Charter.Tunnel` project | The frame types shared by the tunnel client and the relay, so the two cannot drift. |
 | New `Charter.Relay` project | The service above, with its own test project. |
 | `AGENTS.md`, `README.md` | The source project list grows from three to five. The README's "Hosted share" entry gains a note for #279 (see the warning below). |
