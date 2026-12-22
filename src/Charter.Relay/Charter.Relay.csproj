@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!-- The always-on relay (Charter #279): signs the reviewer in and forwards a browser's requests down the
+       tunnel a relayed `charter review` opened. It is deployed as a container and is NOT part of the
+       `charter` tool: nothing in Charter.Cli references it. It stores no plan text. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <InvariantGlobalization>true</InvariantGlobalization>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\Charter.Tunnel\Charter.Tunnel.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Charter.Relay.Tests" />
+    <InternalsVisibleTo Include="Charter.Browser.Tests" />
+  </ItemGroup>
+
+</Project>

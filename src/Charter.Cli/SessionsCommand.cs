@@ -88,6 +88,11 @@ internal static class SessionsCommand
             // place it should leak. The address alone is useless without it, which is the point.
             Console.WriteLine(
                 $"  pid {descriptor.Pid,-8} {descriptor.Address,-28} {descriptor.SourcePath}");
+            if (!string.IsNullOrEmpty(descriptor.RelayUrl))
+            {
+                // Safe to print: a relayed review's public URL carries no key (Charter #279).
+                Console.WriteLine($"  {"",-12} also at {descriptor.RelayUrl}");
+            }
         }
 
         Console.WriteLine();

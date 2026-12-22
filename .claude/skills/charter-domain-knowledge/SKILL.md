@@ -785,6 +785,28 @@ clean plan, so the run reports success while Guardrails gets nothing or a stale 
     was not, because that failure is *silent* and this one is *loud* — a `.charter.md` argument is refused by
     name, with a pointer.
 
+## The optional relay (reach from another device, #279)
+
+`charter review` is loopback-only, so only a browser on the authoring machine can open it. The relay adds
+**reach and nothing else**: a small always-on service a user runs on their own server, through which one
+review can be opened from another device. Design of record: `docs/plans/279-review-relay.charter.md`.
+
+- **Optional, off by default, and no default address.** A plain `charter review` makes no outbound
+  connection. A relay exists for a user only after `charter relay login <url>`. `--relay` with none attached
+  is an error, never a silent fallback. Tests pin all three.
+- **The authoring machine dials out.** `charter review --relay` opens ONE outbound WebSocket; the relay sends
+  browser requests down it and the tunnel client (`RelayTunnel`) replays them against the loopback server.
+  Nothing new listens, and invariant 4 (loopback + capability) holds on the machine exactly as before.
+- **The capability key never leaves the machine.** The public URL (`/r/<review id>/`) has no key. The relayed
+  page sends the placeholder `relay`; the tunnel client swaps in the real key after the request has left the
+  tunnel, and never sends a `Set-Cookie` up. What protects a relayed review is the relay's sign-in.
+- **The agent's routes stay local.** Drain, peek and acknowledge are not reachable through the tunnel. The
+  agent keeps using `charter poll` over loopback and does not know the relay exists.
+- **The relay stores no plan text.** It holds an allow-list, machine token hashes and a review id table.
+  Plan text passes through it in memory, which the README states plainly.
+- **One page for both.** The SDK builds every request URL from `state.base`: empty on loopback,
+  `/r/<id>` behind a relay (derived from a keyless URL under that path).
+
 ## Git-mediated team review (the durable half)
 
 Comments also become **per-author append-only JSONL** records in `<plan>.review/<slug>.<hash8>.jsonl` beside
