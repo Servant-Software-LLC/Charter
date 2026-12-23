@@ -18,12 +18,18 @@ dotnet test tests/Charter.Cli.Tests/Charter.Cli.Tests.csproj -c Release --filter
 - **.NET 10** (`net10.0`; the SDK is pinned in `global.json`), C#, nullable + implicit usings enabled,
   warnings-as-errors — a warning fails the build. `Directory.Build.props` holds that policy and pins
   `AnalysisLevel`, so an SDK roll-forward cannot quietly introduce diagnostics that break a green build.
-- Three source projects: `src/Charter.Core` (the block model, the renderer, and the file-in/file-out
-  transforms — export, handoff, convert, recap), `src/Charter.Server` (the loopback review server,
-  sessions, and the review log), and `src/Charter.Cli` (the `charter` tool itself — System.CommandLine
-  + Spectre.Console). Each has a mirror under `tests/`, plus `tests/Charter.Browser.Tests`, which drives
-  the real annotation UI through Playwright; its facts are `[SkippableFact]`, so they skip rather than
-  fail on a host with no Chromium.
+- Five source projects. Three make up the `charter` tool: `src/Charter.Core` (the block model, the
+  renderer, and the file-in/file-out transforms — export, handoff, convert, recap), `src/Charter.Server`
+  (the loopback review server, sessions, the review log, and the relay tunnel client), and
+  `src/Charter.Cli` (the `charter` tool itself — System.CommandLine + Spectre.Console). Two exist for the
+  optional review relay (Charter #279): `src/Charter.Relay` (an ASP.NET Core service, deployed as a
+  container, that signs a reviewer in and forwards their browser to a relayed review — **not** part of the
+  tool, and nothing in `Charter.Cli` references it) and `src/Charter.Tunnel` (the frame types both ends of
+  the tunnel compile against, so they cannot drift). Each of the first four has a mirror under `tests/`,
+  plus `tests/Charter.Browser.Tests`, which drives the real annotation UI through Playwright; its facts are
+  `[SkippableFact]`, so they skip rather than fail on a host with no Chromium.
+- The relay is **optional and off by default**. A plain `charter review` makes no outbound connection, and
+  Charter ships with no relay address; `tests/Charter.Relay.Tests` pins both. Keep it that way.
 - The skills under `skills/` are **embedded in the binary** as resources (see `Charter.Cli.csproj`) and
   extracted by `charter skills install`. Editing a file there changes the shipped tool, not just the repo.
 - Distribution mirrors Guardrails: a NuGet `dotnet tool` plus native self-contained binaries shipped

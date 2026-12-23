@@ -35,9 +35,10 @@ public sealed partial class ReviewLoopBrowserTests
 
             await page.GotoAsync(session.CapabilityUrl(server.Address));
             await page.GetByRole(AriaRole.Link, new() { Name = "the sibling" }).ClickAsync();
-            await page.WaitForURLAsync("**/other.md");
-
-            Assert.Equal("Sibling Reached", await page.Locator("h1").InnerTextAsync());
+            // Wait for the linked page's CONTENT, not WaitForURLAsync: that also waits for a `load` event, which
+            // Playwright can miss when a fast page finishes loading as the wait begins, and then never returns.
+            await page.Locator("h1", new() { HasText = "Sibling Reached" }).WaitForAsync(new() { Timeout = 20000 });
+            Assert.EndsWith("/other.md", new Uri(page.Url).AbsolutePath);
         }
         finally
         {

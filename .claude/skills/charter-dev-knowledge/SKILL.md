@@ -45,11 +45,15 @@ src/
     ReviewSidecar.cs / StaleAnnotationQueue.cs  # durability sidecar (schema 2) + the #67 replaced-plan quarantine
     ReviewLog*.cs               # all review-log I/O: writer, store, ledger, server-less drain, panel view
     ReviewLogWatch.cs           # the two-stage `.review/` watch behind /events + its keep-alive re-check (#88)
+    RelayTunnel.cs / RelayConfig.cs  # `review --relay`: the OUTBOUND tunnel client + this machine's relay settings (#279)
+  Charter.Tunnel/               # the tunnel wire contract (frames, constants) shared by Charter.Server and Charter.Relay
+  Charter.Relay/                # the always-on relay SERVICE (ASP.NET Core, a container) — not part of the `charter` tool
 sdk/charter-annotate.js         # the ONLY browser JS (annotation SDK, adapted from Lavish, MIT); serve-time only
 tests/
   Charter.Core.Tests/           # xunit (net10.0) — renderer/exporter/format golden + security tests
   Charter.Server.Tests/         # xunit — loopback serve, annotation/answer API, sidecar, served-doc-shell guard
   Charter.Cli.Tests/            # xunit — CLI process + poll/resolve + skills + solo-footprint
+  Charter.Relay.Tests/          # xunit — the real relay on a loopback port + a real tunnel + the real `charter` binary
   Charter.Browser.Tests/        # xunit + Microsoft.Playwright (Chromium) — headless review-loop acceptance (#8)
 docs/plans/                     # the plan-of-record (SSOT for design)
 skills/                         # the SHIPPED skills (`charter`, `charter-format`) installed by `charter skills install`

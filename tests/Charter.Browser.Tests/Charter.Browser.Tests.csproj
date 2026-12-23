@@ -20,6 +20,15 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\Charter.Server\Charter.Server.csproj" />
+    <!-- The relayed review (Charter #279) is driven through the REAL relay application. -->
+    <ProjectReference Include="..\..\src\Charter.Relay\Charter.Relay.csproj" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- One relay test host for both suites: the same files, compiled into each. -->
+    <Compile Include="..\Charter.Relay.Tests\RelayTestHost.cs" Link="Relay\RelayTestHost.cs" />
+    <Compile Include="..\Charter.Relay.Tests\RelayedReview.cs" Link="Relay\RelayedReview.cs" />
   </ItemGroup>
 
 </Project>
