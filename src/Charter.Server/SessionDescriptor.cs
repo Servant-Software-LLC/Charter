@@ -26,6 +26,13 @@ public sealed record SessionDescriptor(
     public const int CurrentSchema = 1;
 
     /// <summary>
+    /// The review's public URL on a relay, when it was started with <c>--relay</c> and the relay accepted it
+    /// (Charter #279); otherwise null. Additive and optional: an older reader ignores it, and it carries no
+    /// secret (the public URL has no key).
+    /// </summary>
+    public string? RelayUrl { get; init; }
+
+    /// <summary>
     /// Build the descriptor for a live <paramref name="session"/> served at <paramref name="address"/>: the
     /// keyless base address, the session's key and canonical source path, this process id, and now (UTC).
     /// </summary>

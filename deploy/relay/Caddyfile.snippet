@@ -1,0 +1,8 @@
+# Add to the reverse proxy's Caddyfile. Caddy passes WebSockets through as-is.
+charter.example.com {
+	encode zstd gzip
+	reverse_proxy charter-relay:8080 {
+		# The review page holds one long-lived event stream; send each event as it arrives.
+		flush_interval -1
+	}
+}

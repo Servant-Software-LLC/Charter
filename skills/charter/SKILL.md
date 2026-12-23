@@ -107,7 +107,7 @@ that is a plotting task, not a Charter deliverable).
 | `charter convert <input.md> -o <plan.charter.md>` | **Seed** a `.charter.md` from a plain Markdown doc: every block passes through unchanged, the **simple** items of a section whose heading names open questions / risks / decisions become `:::question` blocks, and the format marker is stamped. The deterministic floor you then **enrich** — see step 1 below for what it leaves behind and why you must read its stderr. |
 | `charter recap <range> -o <plan.charter.md> [--repo <dir>] [--max-diff-lines <n>]` | **Seed** a `.charter.md` from a **git diff** — `convert`'s mirror image, for reviewing a change that already happened. Emits an overview, a commit table, and one per-line-annotatable `:::diff` per file; git is read **only**. Like `convert` it is the deterministic floor, not a generator: no summary, no grouping, no `:::diagram`, no `:::question` — those are yours. **Read its stderr**: it names what is still missing, plus any capped or binary file. See `references/recap.md`. |
 | `charter render <plan.charter.md> -o <out.html>` | Render the plan to **one portable** HTML artifact. |
-| `charter review <plan.charter.md> [--no-open] [--keep-annotations]` | Serve the rendered + SDK-injected plan over the **loopback** review server and open the browser for in-place annotation. If the plan was **replaced** at the same path (no queued annotation's anchor still resolves), the old queue is **set aside, never deleted** — Charter says where on stderr **and in the review panel**; `--keep-annotations` restores it. |
+| `charter review <plan.charter.md> [--no-open] [--keep-annotations] [--relay]` | Serve the rendered + SDK-injected plan over the **loopback** review server and open the browser for in-place annotation. `--relay` also makes it reachable from another device, through a relay the human has attached; it prints a second line, `Charter review relay ready: <public URL>`, after the usual ready line. If the plan was **replaced** at the same path (no queued annotation's anchor still resolves), the old queue is **set aside, never deleted** — Charter says where on stderr **and in the review panel**; `--keep-annotations` restores it. |
 | `charter poll [<plan.charter.md>] [--wait] [--watch] [--for <dur>] [--apply]` | **`--watch` is what you want for a real review**: it re-arms across long-poll cycles in ONE invocation until `--for` elapses (default 2h), so a single command covers the whole session — `--wait` alone is just ONE ~30s cycle and returns exit `2` on silence, which means *nothing arrived yet*, not *the review is over*. Drain the running review session's queued annotations + `:::question` answers; `--apply` writes the answers **inline** into the plan's `:::question` blocks. Under `--watch` each answer is reported once; without `--apply` it stays queued for `resolve`. With **no** live session, `charter poll <plan>` instead folds the **committed review logs** beside the plan — how you read a teammate's comments while executing. **Branch on its exit code** (`0` drained · `2` clean-empty · `3` no session/log · `4` drain FAILED, state unknown · `5` apply refused), never on an empty array. |
 | `charter resolve <plan.charter.md> [--apply-stale-answers]` | Solo-reviewer companion to `poll --apply`: fold a human reviewer's queued answers **inline** into the plan when no agent is looping `poll`. An answer whose `:::question` has **changed shape** since it was given (title/mode/target/options) is reported and left queued (exit `5`), never written — `--apply-stale-answers` is the human's explicit "apply it anyway". |
 | `charter headless <plan.charter.md> [--out-dir <dir>]` | The **unattended** sibling of `charter review` — for a crewmate or any run with no human present. Serves nothing and waits for nothing: writes `export`'s artifact (**same exporter, byte-identical**) plus a **forensic JSON record**, at names **derived** from the plan (`storage.charter.md` → `storage.charter.html` + `storage.charter.headless.json`), then exits. **Its exit codes are their own vocabulary, not the drain's**: `0` nothing outstanding · `2` both files are on disk **and** a human must decide or fix something (an **escalation**, not a failure) · `1` verb error. |
@@ -117,6 +117,7 @@ that is a plotting task, not a Charter deliverable).
 | `charter reply <plan.charter.md> --to <comment-id> --body <text>` | **Answer a review comment in its thread** — your voice back to the reviewer. Accept it, **push back on it**, or ask what was meant. Writes one `reply` record to your own author log: it does **not** touch the plan (single-writer), does not contact the review server, and does **not** settle the comment (that stays a deliberate `resolve`). A reviewer with the page open sees it arrive over the review-log watch. Attributed to `actor: agent` by default; `--as-human` only if you are writing on the human's behalf. |
 | `charter skills install [--project] [--force] [--overwrite-tracked] [--target <dir>]` | Install the bundled `charter`, `charter-format` + `charter-drain` skills so Guardrails `plan-breakdown` can discover them. `--target` names an explicit directory; `--project` uses `./.claude/skills`. `--force` overwrites an existing copy, and is **refused** when the target holds git-tracked skill source with uncommitted changes — `--overwrite-tracked` is the human's explicit override for that, so **never reach for it on your own**: the work it destroys is the part no `git checkout` brings back. |
 | `charter sessions [--prune] [--stop-all]` | List the review servers running on this machine. A **human** verb — surface it when they ask what is running or cannot update the tool; do not run it to hunt for a session yourself (`poll` discovers its own). |
+| `charter relay login <url> \| status \| logout` | Attach this machine to a **review relay the human runs**, which is what `charter review --relay` needs. A **human** verb: `login` waits for them to approve a code in a browser. Never run `login` on your own initiative; run `status` to find out whether `--relay` will work. |
 | `charter --version` | Print the version. |
 
 `poll` discovers the running session from a per-user registry, so the **capability key never crosses your
@@ -194,6 +195,19 @@ The `review` process **keeps serving until stopped** (Ctrl+C), so run it in the 
 `<port>` and `<key>` off that ready line — every request you make needs the key. Pass `--no-open` when
 no browser should launch (headless/CI).
 
+**When the human is not at this machine**, a loopback URL is useless to them. If they are on a phone or on
+Remote Control, or they ask for a link they can open elsewhere:
+
+1. Run `charter relay status`. If no relay is attached, say so and stop there: a relay is optional, it is the
+   human's own service, and attaching one is their decision. Do not suggest a tunnel or another host instead.
+2. Run `charter review plan.charter.md --relay --no-open` in the background, wait for **both** ready lines, and
+   put the second URL (`Charter review relay ready: …`) **in your chat message as a link**. Never post the
+   loopback URL there: it does not open on their device, and it carries the key.
+3. **Start `charter poll plan.charter.md --watch` in the background straight away**, without waiting to be asked.
+   On a phone, pasting a command back to you means leaving the page they are reading.
+
+Without one of those reasons, do not pass `--relay`: it sends the plan's text through a server.
+
 In the browser the human annotates **elements** (whole blocks), **text ranges** (a selection inside a
 block), and **diagram nodes** (a node inside a rendered diagram), and submits answers to any
 `:::question` blocks. You read that feedback back by running **`charter poll`**, which drains the review
@@ -204,7 +218,8 @@ session's two streams:
 - **`:::question` answers** — fold them into the plan with `charter poll --apply` (or `charter resolve`),
   which writes each chosen answer **inline** into its `:::question` block (the living-document write).
 
-The reviewer can also click **Send to agent** in the review panel to say *"I'm done with this round."* That
+The reviewer can also click **Send to agent** in the review panel to say *"I'm done with this round."* They can
+do that after `--watch` has already drained every note, so it may arrive in an envelope with no annotations. It
 rides the poll envelope as `reviewSubmitted: true` — the signal to do the substantial rewrite, as opposed to
 absorbing one more comment mid-review. **Check it on every poll.** It signals only; you remain the sole
 writer of the plan file.

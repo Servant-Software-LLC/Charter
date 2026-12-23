@@ -454,7 +454,19 @@ would be a lying UI.
 page: `POST /api/{key}/review/submit` records a hand-off and wakes the long-poll, `GET /api/review` reports it
 plus live pending counts, `POST /api/{key}/review/ack?sequence=N` clears it by compare-and-clear. It rides the
 poll envelope as the additive `reviewSubmitted` / `reviewSubmission` pair and **signals only** — the drafting
-agent stays the single writer of the plan.
+agent stays the single writer of the plan. **A drain does not disable the button** (#279): `GET /api/review`
+also reports `unsent`, feedback saved since the last hand-off whether or not an agent took it, because with
+`poll --watch` attached the queues are always empty and the reviewer still has to be able to say "done". A
+note withdrawn before any drain leaves `unsent`. A hand-off broadcasts `round`, so the same review open on a
+second device stops offering it.
+
+**Touch (#279).** Tapping a block opens the composer. It is decided per tap from the preceding `pointerdown`'s
+`pointerType`, never per device, so a mouse click on a touch laptop still means nothing. A tap that already
+means something (a link, a control, a live selection, a half-written note) is never taken. **WebKit sends no click for a tap on plain
+content** unless the element or an ancestor below `<body>` has its own click listener, so each top-level block
+gets an empty one; Chromium does not show this, only the WebKit job does. At or below 640px
+the composer and the panel are bottom sheets and saving a note does not open the panel. The phone rules for
+reading live in `charter.css`; those for the review controls live in the SDK (invariant 1).
 
 **The wake-signal invariant is stated ONCE, in `PendingSignal`:** *the signal is completed iff the owning
 store has pending work*, re-established under the owner's lock after **every** mutation. All three review
@@ -784,6 +796,28 @@ clean plan, so the run reports success while Guardrails gets nothing or a stale 
     stale-plan/uncommitted-comments verb is **`charter review verify`**. Acceptable where `headless`/`handoff`
     was not, because that failure is *silent* and this one is *loud* — a `.charter.md` argument is refused by
     name, with a pointer.
+
+## The optional relay (reach from another device, #279)
+
+`charter review` is loopback-only, so only a browser on the authoring machine can open it. The relay adds
+**reach and nothing else**: a small always-on service a user runs on their own server, through which one
+review can be opened from another device. Design of record: `docs/plans/279-review-relay.charter.md`.
+
+- **Optional, off by default, and no default address.** A plain `charter review` makes no outbound
+  connection. A relay exists for a user only after `charter relay login <url>`. `--relay` with none attached
+  is an error, never a silent fallback. Tests pin all three.
+- **The authoring machine dials out.** `charter review --relay` opens ONE outbound WebSocket; the relay sends
+  browser requests down it and the tunnel client (`RelayTunnel`) replays them against the loopback server.
+  Nothing new listens, and invariant 4 (loopback + capability) holds on the machine exactly as before.
+- **The capability key never leaves the machine.** The public URL (`/r/<review id>/`) has no key. The relayed
+  page sends the placeholder `relay`; the tunnel client swaps in the real key after the request has left the
+  tunnel, and never sends a `Set-Cookie` up. What protects a relayed review is the relay's sign-in.
+- **The agent's routes stay local.** Drain, peek and acknowledge are not reachable through the tunnel. The
+  agent keeps using `charter poll` over loopback and does not know the relay exists.
+- **The relay stores no plan text.** It holds an allow-list, machine token hashes and a review id table.
+  Plan text passes through it in memory, which the README states plainly.
+- **One page for both.** The SDK builds every request URL from `state.base`: empty on loopback,
+  `/r/<id>` behind a relay (derived from a keyless URL under that path).
 
 ## Git-mediated team review (the durable half)
 
