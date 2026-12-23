@@ -195,6 +195,19 @@ The `review` process **keeps serving until stopped** (Ctrl+C), so run it in the 
 `<port>` and `<key>` off that ready line — every request you make needs the key. Pass `--no-open` when
 no browser should launch (headless/CI).
 
+**When the human is not at this machine**, a loopback URL is useless to them. If they are on a phone or on
+Remote Control, or they ask for a link they can open elsewhere:
+
+1. Run `charter relay status`. If no relay is attached, say so and stop there: a relay is optional, it is the
+   human's own service, and attaching one is their decision. Do not suggest a tunnel or another host instead.
+2. Run `charter review plan.charter.md --relay --no-open` in the background, wait for **both** ready lines, and
+   put the second URL (`Charter review relay ready: …`) **in your chat message as a link**. Never post the
+   loopback URL there: it does not open on their device, and it carries the key.
+3. **Start `charter poll plan.charter.md --watch` in the background straight away**, without waiting to be asked.
+   On a phone, pasting a command back to you means leaving the page they are reading.
+
+Without one of those reasons, do not pass `--relay`: it sends the plan's text through a server.
+
 In the browser the human annotates **elements** (whole blocks), **text ranges** (a selection inside a
 block), and **diagram nodes** (a node inside a rendered diagram), and submits answers to any
 `:::question` blocks. You read that feedback back by running **`charter poll`**, which drains the review
@@ -205,7 +218,8 @@ session's two streams:
 - **`:::question` answers** — fold them into the plan with `charter poll --apply` (or `charter resolve`),
   which writes each chosen answer **inline** into its `:::question` block (the living-document write).
 
-The reviewer can also click **Send to agent** in the review panel to say *"I'm done with this round."* That
+The reviewer can also click **Send to agent** in the review panel to say *"I'm done with this round."* They can
+do that after `--watch` has already drained every note, so it may arrive in an envelope with no annotations. It
 rides the poll envelope as `reviewSubmitted: true` — the signal to do the substantial rewrite, as opposed to
 absorbing one more comment mid-review. **Check it on every poll.** It signals only; you remain the sole
 writer of the plan file.

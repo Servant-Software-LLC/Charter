@@ -167,6 +167,11 @@ Charter review relay ready: https://charter.example.com/r/3f9c…/
 The reviewer opens the second URL, signs in to the relay, and annotates as usual. The agent keeps draining
 with `charter poll` over loopback and never knows the relay exists.
 
+On a phone the page has its own layout. **Tap a block to comment on it**; the note box and the notes list open
+as sheets from the bottom of the screen, wide tables scroll sideways in place, and a wide diagram has an
+**Expand** button that opens it at readable size. Press **Send to agent** when you are done with a round: it
+stays available even when a listening agent has already picked up every note you saved.
+
 What it does and does not expose:
 
 - The review server still binds loopback only. The authoring machine accepts no inbound connection.

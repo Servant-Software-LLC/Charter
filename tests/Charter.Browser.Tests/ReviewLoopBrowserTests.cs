@@ -924,14 +924,20 @@ public sealed partial class ReviewLoopBrowserTests
                 await note.Locator(Ui("item-delivery")).InnerTextAsync(),
                 StringComparison.OrdinalIgnoreCase);
 
-            // ...and the control stops asserting the false thing. It is still disabled — there IS nothing
-            // new to send — but the reason it gives is now the true one.
+            // ...and the control stops asserting the false thing. It stays ENABLED (Charter #279): the notes have
+            // gone, but the reviewer has not yet said they are done with the round, and only they can.
             var send = page.Locator(Ui("send-to-agent"));
-            Assert.True(await send.IsDisabledAsync());
+            Assert.False(await send.IsDisabledAsync());
             Assert.Equal("true", await send.GetAttributeAsync("data-charter-delivered"));
             var title = await send.GetAttributeAsync("title") ?? string.Empty;
             Assert.Contains("already gone to the agent", title, StringComparison.OrdinalIgnoreCase);
             Assert.DoesNotContain("add a note", title, StringComparison.OrdinalIgnoreCase);
+
+            // Sending it hands off the round once; with nothing saved since, there is nothing more to send.
+            await send.ClickAsync();
+            await WaitForEventAsync(page, "round-sent");
+            Assert.True(await send.IsDisabledAsync());
+            Assert.True(await RoundIsSubmittedAsync(server, session));
 
             AssertNoBrowserErrors(instrumented);
         }
@@ -945,6 +951,14 @@ public sealed partial class ReviewLoopBrowserTests
             {
             }
         }
+    }
+
+    private static async Task<bool> RoundIsSubmittedAsync(ReviewServer server, ReviewSession session)
+    {
+        using var client = new HttpClient();
+        using var status = JsonDocument.Parse(await client.GetStringAsync(
+            new Uri(server.Address, "api/review?key=" + Uri.EscapeDataString(session.Key.Value))));
+        return status.RootElement.GetProperty("submitted").GetBoolean();
     }
 
     /// <summary>Drain the queued annotations the way an agent does — the real endpoint, then the ack.</summary>
