@@ -462,7 +462,9 @@ second device stops offering it.
 
 **Touch (#279).** Tapping a block opens the composer. It is decided per tap from the preceding `pointerdown`'s
 `pointerType`, never per device, so a mouse click on a touch laptop still means nothing. A tap that already
-means something (a link, a control, a live selection, a half-written note) is never taken. At or below 640px
+means something (a link, a control, a live selection, a half-written note) is never taken. **WebKit sends no click for a tap on plain
+content** unless the element or an ancestor below `<body>` has its own click listener, so each top-level block
+gets an empty one; Chromium does not show this, only the WebKit job does. At or below 640px
 the composer and the panel are bottom sheets and saving a note does not open the panel. The phone rules for
 reading live in `charter.css`; those for the review controls live in the SDK (invariant 1).
 

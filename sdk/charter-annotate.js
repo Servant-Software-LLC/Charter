@@ -2077,9 +2077,6 @@ window.CharterAnnotate = (function () {
     // ---- touch (Charter #279) ----
     // Fingers need about 44px, and iOS zooms the whole page into any field whose text is under 16px.
     '@media (hover: none) and (pointer: coarse) {',
-    // iOS sends no click at all for a tap on plain content unless the element looks clickable, and this is
-    // the documented way to say so. Every annotatable block carries an id or an anchor attribute.
-    '  body [id], [data-charter-anchor], [data-anchor] { cursor: pointer; }',
     '  .charter-btn, .charter-panel-toggle { min-height: 44px; min-width: 44px; padding: 8px 14px; font-size: 15px; }',
     '  .charter-composer, .charter-panel { font-size: 15px; }',
     '  .charter-composer-input { font-size: 16px; }',
@@ -4592,6 +4589,26 @@ window.CharterAnnotate = (function () {
   // It is decided by how THIS tap was made, never by the device: a mouse click on a touch laptop keeps its
   // ordinary meaning. `click` does not say which pointer produced it on every engine, so the pointerdown
   // before it is remembered. A scroll or a long-press selection produces no click, so neither gets here.
+  //
+  // WebKit sends NO click for a tap on plain content: the element, or an ancestor below <body>, must have a
+  // click listener of its own, and the document-level one does not count. So each top-level block gets an empty
+  // one, on touch devices only. onClick still does all the work. The live reload is a full navigation, so
+  // wiring once per document is enough.
+  function onTapTarget() { }
+
+  function wireTapTargets() {
+    if (!window.matchMedia || !window.matchMedia('(any-pointer: coarse)').matches) return;
+    var blocks = document.body.children;
+    for (var i = 0; i < blocks.length; i++) {
+      if (!isSdkUi(blocks[i])) blocks[i].addEventListener('click', onTapTarget, false);
+    }
+  }
+
+  function unwireTapTargets() {
+    var blocks = document.body.children;
+    for (var i = 0; i < blocks.length; i++) blocks[i].removeEventListener('click', onTapTarget, false);
+  }
+
   function onAnyPointerDown(ev) { state.lastPointer = ev.pointerType || ''; }
 
   // What a tap already means something on. The tap belongs to the control, not to the block around it.
@@ -4843,6 +4860,7 @@ window.CharterAnnotate = (function () {
     }
     ensureUi();
     wireQuestionForms();
+    wireTapTargets();
     // Mermaid renders asynchronously and normally has not finished yet, so this installs the watchers and
     // the views appear as each <svg> lands.
     scanDiagrams();
@@ -4893,6 +4911,7 @@ window.CharterAnnotate = (function () {
       document.removeEventListener('keydown', onExpandKeyDown, false);
     }
     unwireQuestionForms();
+    unwireTapTargets();
     if (state.ageTicker) { window.clearInterval(state.ageTicker); state.ageTicker = 0; }
     // Give the column back: a disposed SDK must leave the document indistinguishable from the exported
     // artifact's, layout included.
