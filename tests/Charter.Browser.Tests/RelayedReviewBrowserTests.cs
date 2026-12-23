@@ -57,8 +57,9 @@ public sealed partial class ReviewLoopBrowserTests
 
         // A relative link resolves under the review's own path and is served through the same tunnel.
         await page.GetByRole(AriaRole.Link, new() { Name = "the sibling" }).ClickAsync();
-        await page.WaitForURLAsync("**" + review.PublicPath + "other.md");
-        Assert.Equal("Sibling Reached", await page.Locator("h1").InnerTextAsync());
+        // On content, not WaitForURLAsync: see Clicking_a_relative_link_on_the_review_page_opens_the_linked_file.
+        await page.Locator("h1", new() { HasText = "Sibling Reached" }).WaitForAsync(new() { Timeout = 20000 });
+        Assert.Equal(review.PublicPath + "other.md", new Uri(page.Url).AbsolutePath);
 
         // The key never reached the browser: not in any URL it visited, and not in the page it was served.
         Assert.DoesNotContain(review.Key, page.Url);
