@@ -106,6 +106,18 @@ public sealed class ReviewServer : IReviewServer
         _reviewLog = reviewLog;
         _listener = listener;
         Address = address;
+
+        // Feedback restored from the sidecar was never handed off to this server, so it is unsent too.
+        foreach (var annotation in store.Snapshot())
+        {
+            _handoff.NoteFeedback(annotation.Id);
+        }
+
+        foreach (var answer in answers.Peek())
+        {
+            _handoff.NoteFeedback("answer:" + answer.QuestionId);
+        }
+
         _acceptLoop = Task.Run(AcceptLoopAsync);
     }
 
@@ -994,6 +1006,7 @@ public sealed class ReviewServer : IReviewServer
             NodeId: submission.NodeId);
 
         _store.Enqueue(annotation);
+        _handoff.NoteFeedback(annotation.Id);
 
         // Persist BEFORE acknowledging so a crash after the 200 cannot lose an annotation the reviewer was
         // told was accepted (§1.6). A no-op when durability is off.
@@ -1140,6 +1153,10 @@ public sealed class ReviewServer : IReviewServer
 
         var submission = _handoff.Submit(_store.Snapshot().Count, _answers.Peek().Count);
         WriteJson(response, JsonSerializer.Serialize(submission, AnnotationApi.JsonOptions));
+
+        // The same review may be open on another device (Charter #279); its page must not go on offering a
+        // hand-off that has already happened.
+        Broadcast(RoundEvent);
     }
 
     /// <summary>
@@ -1198,6 +1215,7 @@ public sealed class ReviewServer : IReviewServer
             Submitted: submission is not null,
             Submission: submission,
             Pending: new ReviewStatus.PendingCounts(_store.Snapshot().Count, _answers.Peek().Count),
+            Unsent: _handoff.HasUnsentFeedback,
             Agent: new ReviewStatus.AgentPresenceView(
                 _presence.Waiting,
                 _presence.LastSeenUtc is { } seen
@@ -1220,6 +1238,7 @@ public sealed class ReviewServer : IReviewServer
         bool Submitted,
         ReviewSubmission? Submission,
         ReviewStatus.PendingCounts Pending,
+        bool Unsent,
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         StaleQueueNotice? StaleQueue,
         ReviewStatus.AgentPresenceView Agent)
@@ -1411,6 +1430,7 @@ public sealed class ReviewServer : IReviewServer
             ReplyTo: commentId);
 
         _store.Enqueue(annotation);
+        _handoff.NoteFeedback(annotation.Id);
         _sidecar?.Persist();
 
         WriteJson(response, JsonSerializer.Serialize(annotation, AnnotationApi.JsonOptions));
@@ -1505,6 +1525,10 @@ public sealed class ReviewServer : IReviewServer
         // words (§4.2) — and it is refused for anyone but the comment's own author.
         var logged = _reviewLog.Retract(annotationId);
         var queued = _store.Remove(annotationId);
+        if (queued)
+        {
+            _handoff.WithdrawFeedback(annotationId);
+        }
 
         // 404 only when NEITHER store could act: an unknown id, or someone else's comment (which only its own
         // author may withdraw).
@@ -1601,6 +1625,7 @@ public sealed class ReviewServer : IReviewServer
         };
 
         _answers.Enqueue(answer);
+        _handoff.NoteFeedback("answer:" + answer.QuestionId);
 
         // Persist BEFORE acknowledging: an answer the reviewer was told was accepted must survive a crash
         // before any agent drains it — the core of solo-review durability (§1.6). A no-op when durability off.
@@ -1873,7 +1898,8 @@ public sealed class ReviewServer : IReviewServer
     private const string QueueEvent = "queue";
 
     /// <summary>
-    /// The round's hand-off state changed — specifically, an agent ACKED it and is now the one holding it.
+    /// The round's hand-off state changed: the reviewer SENT it (perhaps from another device), or an agent
+    /// ACKED it and is now the one holding it.
     /// Panel-only, like <see cref="QueueEvent"/>: nothing about the document changed.
     /// <para>
     /// Without this the page could not learn the one thing a waiting reviewer most wants to know. The ack

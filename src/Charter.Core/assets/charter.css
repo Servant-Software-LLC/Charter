@@ -427,6 +427,35 @@ form.question .question-status {
 /* An answer value matching no declared option — surfaced, never dropped. */
 form.question label.write-in { font-style: italic; color: var(--charter-muted); }
 
+/*
+ * Phone width (Charter #279). Reading rules only, so an exported plan opened on a phone benefits as much as a
+ * review does; the review controls' own phone layout lives in the SDK with the controls.
+ */
+@media (max-width: 640px) {
+  body { padding: 1.25rem 1rem 5rem; overflow-wrap: break-word; }
+  h1 { font-size: 1.55rem; }
+  h2 { font-size: 1.3rem; }
+  h3 { font-size: 1.12rem; }
+  /* A long path or command in running text wraps instead of widening the page past the screen. */
+  :not(pre) > code { overflow-wrap: anywhere; }
+  /* Keep a column readable and let the table scroll in its own region, rather than squeezing every column to
+     one word a line. */
+  th, td { min-width: 7.5rem; padding: 0.4rem 0.6rem; }
+  .comparison { padding: 0.25rem 0.6rem; }
+  form.question { padding: 0.25rem 0 0.5rem; }
+}
+
+/* Controls sized for a finger. 16px text also stops iOS zooming the page into a focused field. */
+@media (hover: none) and (pointer: coarse) {
+  form.question label { margin: 0; padding: 0.6rem 0; }
+  form.question input[type=radio],
+  form.question input[type=checkbox] { width: 1.35rem; height: 1.35rem; margin-right: 0.5rem; vertical-align: -0.3rem; }
+  form.question textarea,
+  form.question input[type=number],
+  form.question input[type=text] { font-size: 16px; padding: 0.6rem; }
+  form.question .question-submit { font-size: 1rem; min-height: 44px; padding: 0.5rem 1.25rem; }
+}
+
 /* Degraded / diagnostic blocks stay visible and clearly marked. */
 .question-error, .unknown-directive, .charter-parse-error {
   margin: 1rem 0;

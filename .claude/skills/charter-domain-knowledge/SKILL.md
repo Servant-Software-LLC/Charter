@@ -454,7 +454,22 @@ would be a lying UI.
 page: `POST /api/{key}/review/submit` records a hand-off and wakes the long-poll, `GET /api/review` reports it
 plus live pending counts, `POST /api/{key}/review/ack?sequence=N` clears it by compare-and-clear. It rides the
 poll envelope as the additive `reviewSubmitted` / `reviewSubmission` pair and **signals only** — the drafting
-agent stays the single writer of the plan.
+agent stays the single writer of the plan. **A drain does not disable the button** (#279): `GET /api/review`
+also reports `unsent`, feedback saved since the last hand-off whether or not an agent took it, because with
+`poll --watch` attached the queues are always empty and the reviewer still has to be able to say "done". A
+note withdrawn before any drain leaves `unsent`. A hand-off broadcasts `round`, so the same review open on a
+second device stops offering it.
+
+**Touch (#279).** Tapping a block opens the composer. It is decided per tap from the preceding `pointerdown`'s
+`pointerType`, never per device, so a mouse click on a touch laptop still means nothing. A tap that already
+means something (a link, a control, a live selection, a half-written note) is never taken. **WebKit sends no click for a tap on plain
+content** unless the element or an ancestor below `<body>` has its own click listener, so each top-level block
+gets an empty one; Chromium does not show this, only the WebKit job does. At or below 640px
+the composer is a bottom sheet and the panel fills the screen and scrolls as one page, without the
+`/plan-breakdown` offer (there is no terminal there); saving a note does not open it. **A live reload keeps the
+reader's place** (`rememberPlace` / `restorePlace`): it is stored as the ids of the nearest blocks, several
+because an edited block gets a new id, and held through late diagram renders until the reader touches anything. The phone rules for
+reading live in `charter.css`; those for the review controls live in the SDK (invariant 1).
 
 **The wake-signal invariant is stated ONCE, in `PendingSignal`:** *the signal is completed iff the owning
 store has pending work*, re-established under the owner's lock after **every** mutation. All three review

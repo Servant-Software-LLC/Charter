@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -34,11 +33,13 @@ public sealed class ParkedPollCapTests
             await Task.Delay(500);
             Assert.All(parked, task => Assert.False(task.IsCompleted, "a long-poll under the cap should be waiting"));
 
-            var watch = Stopwatch.StartNew();
             using var overCap = await client.GetAsync(poll);
             Assert.Equal(HttpStatusCode.OK, overCap.StatusCode);
             Assert.Equal("[]", (await overCap.Content.ReadAsStringAsync()).Trim());
-            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(5), $"the over-cap poll waited {watch.Elapsed}");
+
+            // Not a time limit: a loaded CI runner took 5.7s to answer. A parked poll waits the whole window, and
+            // these started first, so they would have finished before the over-cap one had it been parked too.
+            Assert.All(parked, task => Assert.False(task.IsCompleted, "the over-cap poll was parked, not answered at once"));
         }
         finally
         {

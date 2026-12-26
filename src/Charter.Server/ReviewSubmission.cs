@@ -40,6 +40,41 @@ public sealed class ReviewSubmissionStore
 
     private ReviewSubmission? _pending;
     private long _sequence;
+    private readonly HashSet<string> _unsent = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Record that the reviewer saved the note or answer <paramref name="id"/>. Kept apart from the queues
+    /// because an attached <c>charter poll --watch</c> empties those at once: "nothing is queued" then says
+    /// nothing about whether the reviewer has said they are DONE with the round (Charter #279).
+    /// </summary>
+    public void NoteFeedback(string id)
+    {
+        lock (_gate)
+        {
+            _unsent.Add(id);
+        }
+    }
+
+    /// <summary>The reviewer took back a note no agent had received, so it is no part of any round.</summary>
+    public void WithdrawFeedback(string id)
+    {
+        lock (_gate)
+        {
+            _unsent.Remove(id);
+        }
+    }
+
+    /// <summary>True when feedback has been saved since the last hand-off, whether or not it was drained.</summary>
+    public bool HasUnsentFeedback
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _unsent.Count > 0;
+            }
+        }
+    }
 
     /// <summary>
     /// Record a hand-off of the round that currently holds <paramref name="annotations"/> annotations and
@@ -51,6 +86,7 @@ public sealed class ReviewSubmissionStore
         lock (_gate)
         {
             _pending = new ReviewSubmission(++_sequence, DateTimeOffset.UtcNow, annotations, answers);
+            _unsent.Clear();
             SyncSignalLocked();
             return _pending;
         }

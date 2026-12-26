@@ -117,7 +117,9 @@ public static class RelayHost
         {
             var started = Stopwatch.GetTimestamp();
             context.Response.Headers["X-Robots-Tag"] = "noindex";
-            context.Response.Headers["Referrer-Policy"] = "no-referrer";
+            // Nothing leaves for another site. Not no-referrer: that makes a browser send "Origin: null" with the
+            // relay's own forms, and IsOwnOrigin would refuse them.
+            context.Response.Headers["Referrer-Policy"] = "same-origin";
             try
             {
                 await next(context);

@@ -104,7 +104,7 @@ window.CharterAnnotate = (function () {
     // reviewer's "Send to agent" click is pending (the agent has not been told yet); `pending` is the live
     // server-side queue depth. Both come from the server rather than being counted locally, so they survive a
     // live reload — which is a full navigation that would otherwise reset a local tally.
-    round: { submitted: false, pending: { annotations: 0, answers: 0 } },
+    round: { submitted: false, pending: { annotations: 0, answers: 0 }, unsent: false },
     // The replaced-plan quarantine, mirrored from GET /api/review: { count, fileName, durabilityDisabled } or
     // null. `charter review` is frequently launched BY an agent, so the stderr notice it also writes may reach
     // no human at all — this is what puts "your earlier notes were set aside, here is how to get them back"
@@ -140,6 +140,8 @@ window.CharterAnnotate = (function () {
     pan: null,           // the in-flight pan drag, or null
     panLatch: 0,         // the bounded timer that retires a pan's click-swallowing latch
     ignoreNextClick: false,
+    releasePlace: null,  // stops holding the scroll position after a live reload (see restorePlace)
+    lastPointer: '',     // pointerType of the latest pointerdown: 'touch' makes a plain click a tap (#279)
     reloadPending: false, // a reload arrived while a draft was open (see onReload)
     overlayRange: null,   // the Range the transient text highlight is drawn from
     overlayTimer: 0,
@@ -306,6 +308,10 @@ window.CharterAnnotate = (function () {
   // than the 660px the layout suite treats as a SMALL SCREEN. Reserving had quietly forced every
   // 1000px-wide reviewer into the narrow layout to avoid an occlusion that costs them far less.
   var RESERVE_MIN_VIEWPORT = 1200;
+
+  // At or below this width the panel and the composer become sheets on the bottom edge (Charter #279). Every
+  // phone in portrait is well under it, and a phone in landscape keeps the side panel.
+  var PHONE_MAX_VIEWPORT = 640;
 
   // A rendered :::diagram block. The renderer stamps the block's content-derived stable Charter id on the
   // <pre class="mermaid"> root; the Mermaid runtime then REPLACES that element's content with an <svg> and
@@ -785,7 +791,9 @@ window.CharterAnnotate = (function () {
           state.annotations.push(created);
           state.queueWrites++;   // this page now knows something no earlier snapshot can (#209)
           setStatus('');
-          showPanel();
+          // On a phone the panel is a sheet over most of the document, so opening it after every note would
+          // take away the page the reviewer is still reading. The Notes button counts up instead.
+          if (!isPhone()) showPanel();
           render();
           refreshRound();   // there is now something to hand off
           // The same submission also became a durable `create` record in this author's log; re-read the fold
@@ -1101,7 +1109,10 @@ window.CharterAnnotate = (function () {
       pending: {
         annotations: pending.annotations || 0,
         answers: pending.answers || 0
-      }
+      },
+      // Feedback saved since the last hand-off, drained or not. Absent on an older server, which then
+      // behaves as it always did: only what is still queued can be sent.
+      unsent: !!(status && status.unsent)
     };
     state.agent = (status && status.agent) || null;
     state.agentSeenAt = state.agent ? Date.now() : 0;
@@ -1286,6 +1297,7 @@ window.CharterAnnotate = (function () {
       // Reflect the hand-off immediately — the reviewer just clicked and needs to see that it landed —
       // then re-read the authoritative state behind that confirmation.
       state.round.submitted = true;
+      state.round.unsent = false;
       state.awaitingRevision = true;
       // ORDER IS LOAD-BEARING (#204). syncSendButton disables this button, and disabling the control a
       // keyboard reviewer just pressed Enter on has to hand their focus somewhere — which for this gesture
@@ -1305,19 +1317,21 @@ window.CharterAnnotate = (function () {
     });
   }
 
-  // Enabled EXACTLY when there is queued feedback the agent has not been handed yet. Disabled while the
-  // queue is empty ("nothing to send") and while a hand-off is already pending ("the agent is coming").
+  // Enabled when the reviewer has saved anything since their last hand-off — INCLUDING when a listening agent
+  // has already taken all of it (Charter #279). The button used to go dead in that case, so with an agent
+  // listening the reviewer had no way to say "I am done with this round": the notes had gone, the round had
+  // not. Disabled when nothing was saved, and while a hand-off is pending ("the agent is coming").
   function syncSendButton() {
     if (!state.ui || !state.ui.send) return;
     var send = state.ui.send;
     var nothingToSend = pendingCount() === 0;
-    var alreadyDelivered = nothingToSend && deliveredCount() > 0;
+    var alreadyDelivered = nothingToSend && (state.round.unsent || deliveredCount() > 0);
     // Charter #204 — handing a round off disables this button, so the reviewer who pressed Enter on it is
     // dropped to <body> at the very moment the panel writes the sentence they now need. They are handed on
     // to the region carrying that sentence instead: the status line while it is showing (sendRound writes
     // it FIRST for exactly this), otherwise the standing hint under the button, which always says why
     // sending is unavailable, and finally the labelled panel itself.
-    disableChrome(send, state.round.submitted || nothingToSend, function () {
+    disableChrome(send, state.round.submitted || (nothingToSend && !state.round.unsent), function () {
       return [visibleStatusLine(), state.ui.hint, state.ui.panel];
     });
     send.setAttribute('data-charter-sent', state.round.submitted ? 'true' : 'false');
@@ -1330,7 +1344,9 @@ window.CharterAnnotate = (function () {
     send.title = state.round.submitted
       ? 'Sent.' + agentHint()
       : (alreadyDelivered
-        ? 'Nothing new to send — your notes have already gone to the agent as you saved them.'
+        ? (state.round.unsent
+          ? 'Your notes have already gone to the agent as you saved them. Tell it you are done with this round.'
+          : 'Nothing new to send — your notes have already gone to the agent as you saved them.')
         : (nothingToSend
           ? 'Nothing to send yet — add a note or answer a question first.'
           : 'Hand this round of feedback to the agent'));
@@ -1355,7 +1371,9 @@ window.CharterAnnotate = (function () {
     if (!hint) return;
     var listening = state.agent && state.agent.waiting;
     var text = alreadyDelivered
-      ? 'Your notes have gone to the agent.'
+      ? (state.round.unsent
+        ? 'Your notes have gone to the agent. Send when you are done with this round.'
+        : 'Your notes have gone to the agent.')
       : (listening
         ? 'An agent is listening — a note goes over as you save it.'
         : 'Save your notes, then hand them to the agent.');
@@ -2055,7 +2073,67 @@ window.CharterAnnotate = (function () {
     // DASHED flash vs SOLID selection, deliberately: the flash is a transient "here it is" that a timer
     // clears, while selection persists for as long as the note stays selected so the reviewer can look
     // back and forth between the note and what it is attached to (#137).
-    '.charter-anchor-selected { outline: 2px solid var(--charter-accent); outline-offset: 3px; }'
+    '.charter-anchor-selected { outline: 2px solid var(--charter-accent); outline-offset: 3px; }',
+
+    // ---- touch (Charter #279) ----
+    // Fingers need about 44px, and iOS zooms the whole page into any field whose text is under 16px.
+    '@media (hover: none) and (pointer: coarse) {',
+    '  .charter-btn, .charter-panel-toggle { min-height: 44px; min-width: 44px; padding: 8px 14px; font-size: 15px; }',
+    '  .charter-composer, .charter-panel { font-size: 15px; }',
+    '  .charter-composer-input { font-size: 16px; }',
+    '  .charter-composer-context, .charter-panel-hint, .charter-panel-status, .charter-answer-status,',
+    '  .charter-item-reply { font-size: 14px; }',
+    '  .charter-keyboard-hint { display: none; }',
+    '  .charter-annotation-badge { min-width: 28px; padding: 7px 9px; font-size: 13px; }',
+    // The badge looks 28px and is tappable at 44px.
+    '  .charter-annotation-badge::after { content: ""; position: absolute; inset: -8px; }',
+    '}',
+
+    // Phone width: the panel takes the whole screen and scrolls as ONE page, so nothing in it can squeeze the
+    // notes out; only its title and "Send to agent" stay put. The status line moves up under the title, where the
+    // answer to pressing Send can be seen, and the drain command moves below the notes. `order` does the
+    // moving, so the desktop panel and the DOM are untouched.
+    //
+    // The composer is a sheet on the bottom edge. --charter-keyboard is the height the on-screen keyboard hides
+    // (syncKeyboardInset); the env() inset clears the home indicator.
+    '@media (max-width: ' + PHONE_MAX_VIEWPORT + 'px) {',
+    '  .charter-panel { left: 0; bottom: auto; width: auto; height: 100vh; height: 100dvh; border-left: 0;',
+    '    box-shadow: none; overflow-y: auto; overscroll-behavior: contain; scroll-padding: 76px 0 84px; }',
+    '  .charter-panel-header { order: -2; flex: 0 0 auto; position: sticky; top: 0; z-index: 2; height: 65px;',
+    '    background: var(--charter-bg); font-size: 17px; }',
+    '  .charter-panel-status { order: -1; flex: 0 0 auto; position: sticky; top: 65px; z-index: 1; border-top: 0;',
+    '    border-bottom: 1px solid var(--charter-border); background: var(--charter-bg); }',
+    '  .charter-panel-stale, .charter-commands { flex: 0 0 auto; }',
+    '  .charter-panel-list { flex: 1 0 auto; overflow: visible; }',
+    '  .charter-commands { order: 1; border-top: 0; padding: 0 10px; }',
+    // Breaking the plan into tasks starts in a terminal, which a phone does not have, so the offer is only wasted
+    // space here. The drain command stays: it is pasted to an agent, and shows only when none is listening.
+    '  [' + UI_ATTR + '="breakdown-command"] { display: none; }',
+    '  .charter-panel-actions { order: 2; flex: 0 0 auto; position: sticky; bottom: 0; z-index: 2;',
+    '    background: var(--charter-bg); padding-bottom: calc(8px + env(safe-area-inset-bottom, 0px)); }',
+    '  .charter-panel-hint { font-size: 12px; line-height: 1.3; }',
+    // Narrow enough for a note's five buttons to share one row; the height keeps them tappable.
+    '  .charter-item-actions .charter-btn { padding: 8px 9px; }',
+    '  .charter-composer { left: 0; right: 0; bottom: var(--charter-keyboard, 0px); width: auto; max-width: none;',
+    '    border-radius: 14px 14px 0 0; border-width: 1px 0 0; box-shadow: 0 -4px 24px rgba(0, 0, 0, 0.28);',
+    '    padding: 12px 16px calc(12px + env(safe-area-inset-bottom, 0px)); }',
+    '  .charter-composer-actions { margin-top: 10px; }',
+    '  .charter-composer-actions .charter-btn { flex: 1 1 0; }',
+    '  .charter-panel-toggle { bottom: calc(14px + env(safe-area-inset-bottom, 0px)); }',
+    '  .charter-reload-banner { top: 72px; left: 12px; right: 12px; transform: none; }',
+    // At this width the badge would cover the end of a line, so on running text it sits up in the margin. Blocks
+    // that scroll keep it inside, because they would clip it. No further out than this: with its 8px tap area
+    // it would pass the 16px page margin and make the whole page wider than the screen.
+    '  p > .charter-annotation-badge, h1 > .charter-annotation-badge, h2 > .charter-annotation-badge,',
+    '  h3 > .charter-annotation-badge, h4 > .charter-annotation-badge { top: -16px; right: -6px; }',
+    // In the column the zoom bar would cover the shrunken diagram and run off the screen. Only Expand is
+    // offered there, in a strip of its own above the diagram; the rest appears once it has the screen.
+    '  .charter-zoomable { padding-top: 64px; }',
+    '  .charter-zoomable:not(.charter-expand) .charter-zoom-bar > :not(.charter-expand-btn),',
+    '  .charter-zoom-hint { display: none; }',
+    '  .charter-expand { padding-top: calc(64px + env(safe-area-inset-top, 0px)); }',
+    '  .charter-expand .charter-zoom-bar { top: calc(6px + env(safe-area-inset-top, 0px)); }',
+    '}'
   ].join('\n');
 
   // Every element the SDK puts in the document is built here, which is what makes ownership decidable: the
@@ -2718,6 +2796,7 @@ window.CharterAnnotate = (function () {
     state.composer = null;
     if (open.root && open.root.parentNode) open.root.parentNode.removeChild(open.root);
     dropClass(open.outlined, 'charter-annotate-target');
+    if (state.ui) state.ui.list.style.marginBottom = '';
     clearOverlay();
     if (reason) emit(reason, { });
   }
@@ -2746,7 +2825,7 @@ window.CharterAnnotate = (function () {
     input.value = cfg.note || '';
     root.appendChild(input);
 
-    root.appendChild(make('div', 'charter-composer-hint', 'composer-hint',
+    root.appendChild(make('div', 'charter-composer-hint charter-keyboard-hint', 'composer-hint',
       'Ctrl/\u2318+Enter to save \u00b7 Esc to cancel'));
 
     var actions = make('div', 'charter-composer-actions', 'composer-actions');
@@ -2798,7 +2877,13 @@ window.CharterAnnotate = (function () {
     }
 
     positionComposer(root, cfg.target);
-    try { input.focus(); } catch (e) { /* focus is best-effort */ }
+    // A tap opens the composer WITHOUT raising the on-screen keyboard, which would cover half the page before
+    // the reviewer has seen what they tapped. Tapping the text box raises it. Every other route focuses it.
+    if (!cfg.touch) {
+      try { input.focus(); } catch (e) { /* focus is best-effort */ }
+    }
+    state.composer.target = cfg.target || null;
+    keepAboveSheet();
     emit('composer-opened', { context: cfg.context, editing: !!cfg.editing });
     return state.composer;
   }
@@ -2806,6 +2891,8 @@ window.CharterAnnotate = (function () {
   // Place the popover near its target, clamped inside the viewport, preferring below (Lavish's
   // proven placement). Falls back to the top-right corner when there is no live target.
   function positionComposer(root, target) {
+    // At phone width the stylesheet pins it to the bottom edge as a sheet; inline coordinates would win.
+    if (isPhone()) return;
     var margin = 12;
     var w = root.offsetWidth || 340;
     var h = root.offsetHeight || 180;
@@ -2825,9 +2912,10 @@ window.CharterAnnotate = (function () {
     root.style.left = Math.max(margin, Math.min(left, vw - w - margin)) + 'px';
   }
 
-  function openComposerForAnchor(anchor, target, range) {
+  function openComposerForAnchor(anchor, target, range, touch) {
     emit('anchor', anchor);
     showComposer({
+      touch: !!touch,
       context: contextLine(anchor, target),
       target: target,
       range: range || null,
@@ -3196,7 +3284,8 @@ window.CharterAnnotate = (function () {
     item.addEventListener('click', function (ev) {
       // The action row owns its own clicks — a Resolve must not also scroll the document.
       if (ev.target && ev.target.closest && ev.target.closest('.charter-item-actions')) return;
-      selectNote(record);
+      // On a phone a jump leaves the full-screen panel, so a tap on the text only selects. Jump is a button.
+      selectNote(record, isPhone() ? { jump: false } : null);
     }, false);
     item.addEventListener('keydown', function (ev) {
       if (ev.key !== 'Enter' && ev.key !== ' ') return;
@@ -3252,7 +3341,9 @@ window.CharterAnnotate = (function () {
 
     if (entries.length === 0) {
       list.appendChild(make('div', 'charter-panel-empty', 'panel-empty',
-        'No notes yet. ' + MODIFIER + '+click a block \u2014 or select some text \u2014 to comment on it.'));
+        isTouchFirst()
+          ? 'No notes yet. Tap a block to comment on it.'
+          : 'No notes yet. ' + MODIFIER + '+click a block \u2014 or select some text \u2014 to comment on it.'));
     } else {
       for (var i = 0; i < entries.length; i++) list.appendChild(buildItem(entries[i], marking));
     }
@@ -3677,6 +3768,8 @@ window.CharterAnnotate = (function () {
       return;
     }
 
+    // On a phone the sheet covers the place being jumped to, so the jump puts it away (#279).
+    if (isPhone()) hidePanel();
     jumpTo(record);
     // Persistent, unlike jumpTo's own 1600ms overlay: a selected text range stays painted for as long
     // as the note stays selected. drawOverlay with no duration registers no timer, and the existing
@@ -4174,6 +4267,13 @@ window.CharterAnnotate = (function () {
     // `restingHeight` is deliberately NOT re-measured: it is the height this diagram has IN THE COLUMN, and
     // it is what stops the first zoom after a collapse shrinking the reading window to nothing.
     remeasureDiagram(view);
+    // On a phone, full screen is barely wider than the column, so a diagram at fit would be just as unreadable
+    // as before. It opens at the size it was drawn, to be panned with a finger, and goes back to fit on the way
+    // out, where the column shows only the Expand button (Charter #279).
+    if (isPhone()) {
+      if (expanded) view.scale = view.maxScale;
+      else resetZoom(view);
+    }
     view.scale = clampScale(view, view.scale);
     // A zoomed <svg> carries an inline width computed from the OLD base, so it has to be rewritten. At fit
     // there is nothing written to rewrite and the bar is all that needs to catch up.
@@ -4458,7 +4558,8 @@ window.CharterAnnotate = (function () {
   function onClick(ev) {
     if (state.ignoreNextClick) { state.ignoreNextClick = false; return; }
 
-    if (!ev.altKey) {
+    var tapped = !ev.altKey && isTapToComment(ev);
+    if (!ev.altKey && !tapped) {
       // Clicking away closes an EMPTY composer. A composer holding a draft stays put: losing a
       // half-written note to a stray click is the same failure mode as losing it to a reload.
       if (state.composer && !isSdkUi(ev.target) && !hasDraft()) closeComposer('composer-cancelled');
@@ -4473,6 +4574,8 @@ window.CharterAnnotate = (function () {
     // Default is prevented along with it, so the same Alt+click cannot half-work by ticking a radio while
     // refusing the note.
     if (refusesNotes(ev.target)) {
+      // A tap on a question is the reviewer ANSWERING it. Only the deliberate modifier gesture is refused.
+      if (tapped) return;
       ev.preventDefault();
       explain('A question block is answered with its own controls, so it cannot take a note. ' +
               'Answer it here, or comment on a block beside it.');
@@ -4481,7 +4584,10 @@ window.CharterAnnotate = (function () {
 
     // One walk decides the block, and the block is always what the note anchors to.
     var block = closestAnchored(ev.target);
-    if (!block || !anchorIdOf(block)) return;
+    if (!block || !anchorIdOf(block)) {
+      if (tapped && state.composer && !hasDraft()) closeComposer('composer-cancelled');
+      return;
+    }
     ev.preventDefault();
 
     // A rendered :::diagram is ONE block with TWO annotatable granularities, and which one the reviewer
@@ -4491,11 +4597,93 @@ window.CharterAnnotate = (function () {
     // only the composer's context line distinguishes them for the reviewer — see contextLine.
     var node = diagramNodeOf(ev.target, block);
     if (node) {
-      openComposerForAnchor(diagramNodeAnchor(block, node), node);
+      openComposerForAnchor(diagramNodeAnchor(block, node), node, null, tapped);
       return;
     }
 
-    openComposerForAnchor(elementAnchor(block), block);
+    openComposerForAnchor(elementAnchor(block), block, null, tapped);
+  }
+
+  // ---- touch: tap a block to comment on it (Charter #279) ------------------------------
+  // A phone has no Alt key, and selecting an exact range by touch is fiddly, so a plain tap is the gesture.
+  // It is decided by how THIS tap was made, never by the device: a mouse click on a touch laptop keeps its
+  // ordinary meaning. `click` does not say which pointer produced it on every engine, so the pointerdown
+  // before it is remembered. A scroll or a long-press selection produces no click, so neither gets here.
+  //
+  // WebKit sends NO click for a tap on plain content: the element, or an ancestor below <body>, must have a
+  // click listener of its own, and the document-level one does not count. So each top-level block gets an empty
+  // one, on touch devices only. onClick still does all the work. The live reload is a full navigation, so
+  // wiring once per document is enough.
+  function onTapTarget() { }
+
+  function wireTapTargets() {
+    if (!window.matchMedia || !window.matchMedia('(any-pointer: coarse)').matches) return;
+    var blocks = document.body.children;
+    for (var i = 0; i < blocks.length; i++) {
+      if (!isSdkUi(blocks[i])) blocks[i].addEventListener('click', onTapTarget, false);
+    }
+  }
+
+  function unwireTapTargets() {
+    var blocks = document.body.children;
+    for (var i = 0; i < blocks.length; i++) blocks[i].removeEventListener('click', onTapTarget, false);
+  }
+
+  function onAnyPointerDown(ev) { state.lastPointer = ev.pointerType || ''; }
+
+  // What a tap already means something on. The tap belongs to the control, not to the block around it.
+  var TAP_OWNERS = 'a[href], button, input, textarea, select, label, summary, audio, video, [contenteditable]';
+
+  function isTapToComment(ev) {
+    if (state.lastPointer !== 'touch' || isSdkUi(ev.target)) return false;
+    var el = (ev.target && ev.target.nodeType === 3) ? ev.target.parentElement : ev.target;
+    if (!el || typeof el.closest !== 'function' || el.closest(TAP_OWNERS)) return false;
+    // Tapping away from a selection, or from a half-written note, means "put that away" or nothing at all.
+    // Neither may be answered by opening a different note.
+    var sel = (typeof window.getSelection === 'function') ? window.getSelection() : null;
+    if (sel && !sel.isCollapsed) return false;
+    return !hasDraft();
+  }
+
+  // Only for WORDING: which gesture to name. What a gesture does is decided per tap, above.
+  function isTouchFirst() {
+    return !!(window.matchMedia && window.matchMedia('(hover: none) and (pointer: coarse)').matches);
+  }
+
+  function isPhone() {
+    return !!(window.matchMedia && window.matchMedia('(max-width: ' + PHONE_MAX_VIEWPORT + 'px)').matches);
+  }
+
+  // The sheet covers the bottom of the screen, which is where a thumb usually taps, and the keyboard pushes it
+  // further up. Bring what it is about (a block of the plan, or the note being answered) back into view above
+  // it, so the reviewer can read what they are writing about.
+  function keepAboveSheet() {
+    var open = state.composer;
+    if (!open || !open.target || !open.target.getBoundingClientRect || !isPhone()) return;
+    var inPanel = !!(state.ui && state.ui.panel.contains(open.target));
+    var ceiling = inPanel ? 72 : 16;   // the panel's title stays put over its content
+    var top = open.root.getBoundingClientRect().top;
+    // The last note has nothing below it to scroll up with, so the list lends it the height that is covered.
+    if (inPanel) state.ui.list.style.marginBottom = Math.max(0, Math.round(window.innerHeight - top)) + 'px';
+    var rect = open.target.getBoundingClientRect();
+    if (rect.top >= ceiling && rect.bottom <= top - 8) return;
+    var by = rect.height > top - 8 - ceiling ? rect.top - ceiling : rect.bottom - (top - 8);
+    if (inPanel) state.ui.panel.scrollTop += by;
+    else window.scrollBy(0, by);
+  }
+
+  // iOS lays position:fixed out against the page, not the space the on-screen keyboard leaves, so a sheet
+  // pinned to the bottom would sit behind the keyboard. The gap is published as a length the styles add.
+  function syncKeyboardInset() {
+    var view = window.visualViewport;
+    if (!view) return;
+    // Pinch-zoom shrinks the visual viewport too, and that is not a keyboard.
+    var hidden = view.scale > 1.01 ? 0 : Math.max(0, window.innerHeight - view.height - view.offsetTop);
+    var inset = Math.round(hidden) + 'px';
+    var root = document.documentElement;
+    if (root.style.getPropertyValue('--charter-keyboard') === inset) return;   // also fires on every scroll
+    root.style.setProperty('--charter-keyboard', inset);
+    keepAboveSheet();
   }
 
   function onMouseUp(ev) {
@@ -4522,8 +4710,91 @@ window.CharterAnnotate = (function () {
     return state.base + (state.key ? ('/events?key=' + encodeURIComponent(state.key)) : '/events');
   }
 
+  // A live reload is a full navigation, and the reader has to be where they were afterwards (Charter #279).
+  // Leaving it to the browser is not enough: it restores a pixel offset, before the diagrams have rendered, in
+  // a document that may have just been rewritten, and on a phone it often restores nothing.
+  //
+  // So the place is remembered as BLOCKS: the ids nearest the top of the screen and how far from it each was.
+  // Several, because an id is made from the block's content, so the very block that changed (a question that
+  // was just answered) has a new one. The nearest that still exists is put back where it was.
+  var PLACE_BLOCKS = 40;
+  var PLACE_SETTLE_MS = 10000;
+
+  function placeKey() { return 'charter-place:' + window.location.pathname; }
+
+  function rememberPlace() {
+    var blocks = [];
+    var candidates = document.querySelectorAll('body [id]');
+    for (var i = 0; i < candidates.length; i++) {
+      if (!isAnchorElement(candidates[i])) continue;
+      blocks.push({ id: candidates[i].id, top: Math.round(candidates[i].getBoundingClientRect().top) });
+    }
+    blocks.sort(function (a, b) { return Math.abs(a.top) - Math.abs(b.top); });
+    var panel = state.ui && state.ui.panel;
+    var panelOpen = !!panel && String(panel.className).indexOf('charter-hidden') < 0;
+    try {
+      window.sessionStorage.setItem(placeKey(), JSON.stringify({
+        atTop: window.scrollY <= 0,
+        blocks: blocks.slice(0, PLACE_BLOCKS),
+        panelTop: panelOpen ? panel.scrollTop : null
+      }));
+      window.history.scrollRestoration = 'manual';
+    } catch (e) { /* storage is unavailable: the browser's own restore is what is left */ }
+  }
+
+  function restorePlace() {
+    var place = null;
+    try {
+      place = JSON.parse(window.sessionStorage.getItem(placeKey()) || 'null');
+      window.sessionStorage.removeItem(placeKey());
+    } catch (e) { return; }
+    if (!place) return;
+
+    // Only on a phone, where the panel IS the page the reviewer was reading.
+    var panelTop = isPhone() && typeof place.panelTop === 'number' ? place.panelTop : null;
+    if (panelTop !== null) showPanel();
+
+    var block = null;
+    for (var i = 0; !block && i < place.blocks.length; i++) {
+      var el = document.getElementById(place.blocks[i].id);
+      if (el) block = { el: el, top: place.blocks[i].top };
+    }
+
+    function put() {
+      if (block && !place.atTop) {
+        var by = Math.round(block.el.getBoundingClientRect().top) - block.top;
+        if (by) window.scrollBy(0, by);
+      }
+      if (panelTop !== null) state.ui.panel.scrollTop = panelTop;
+    }
+
+    // Diagrams render and the notes load after this, and each moves what is below it. Hold the place through
+    // that, but only until the reader does anything themselves: from then on the scroll position is theirs.
+    var watcher = window.ResizeObserver ? new window.ResizeObserver(put) : null;
+    var gestures = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+    var timer = 0;
+    function release() {
+      if (!state.releasePlace) return;
+      state.releasePlace = null;
+      window.clearTimeout(timer);
+      if (watcher) watcher.disconnect();
+      for (var g = 0; g < gestures.length; g++) window.removeEventListener(gestures[g], release, true);
+      try { window.history.scrollRestoration = 'auto'; } catch (e) { /* ignore */ }
+    }
+    state.releasePlace = release;
+    for (var g = 0; g < gestures.length; g++) window.addEventListener(gestures[g], release, true);
+    timer = window.setTimeout(release, PLACE_SETTLE_MS);
+    put();
+    if (watcher) {
+      watcher.observe(document.body);
+      watcher.observe(state.ui.list);
+    }
+    emit('place-restored', { block: block ? block.el.id : null });
+  }
+
   function navigate() {
     state.reloadPending = false;
+    rememberPlace();
     try { window.location.reload(); } catch (e) { /* ignore */ }
   }
 
@@ -4544,9 +4815,11 @@ window.CharterAnnotate = (function () {
     return false;
   }
 
-  // Everything a navigation would silently discard: a half-typed note, or a half-made decision.
+  // Everything a navigation would silently discard: an open note box, or a half-made decision. The box counts
+  // even while it is EMPTY: someone just opened it to write, and having it vanish under their thumbs reads as
+  // the page refusing the note.
   function wouldLoseWork() {
-    return hasDraft() || hasDirtyAnswer();
+    return !!state.composer || hasDirtyAnswer();
   }
 
   // Reload once the reviewer is no longer mid-note or mid-decision — called after a save or a cancel.
@@ -4560,9 +4833,9 @@ window.CharterAnnotate = (function () {
   function onReload() {
     emit('reload', {});
 
-    // A revision the reviewer ASKED FOR is offered, not imposed. Navigating drops them at the top of a
-    // document that has just been rewritten underneath them — the further into a long plan they had read,
-    // the more it costs, and it is the one reload they were expecting anyway. The banner says the same thing
+    // A revision the reviewer ASKED FOR is offered, not imposed. Navigating puts a rewritten document under
+    // someone who is still reading the old one — their place is kept (restorePlace), but the text around it may
+    // not be, and it is the one reload they were expecting anyway. The banner says the same thing
     // and lets them arrive when they are ready. `awaitingRevision` is cleared either way: the wait is over
     // the moment the change exists, whether or not they have looked at it yet.
     var expected = state.awaitingRevision;
@@ -4585,7 +4858,7 @@ window.CharterAnnotate = (function () {
     var banner = make('div', 'charter-reload-banner', 'reload-banner');
     banner.appendChild(make('span', null, 'reload-banner-text',
       expected
-        ? 'The agent revised the plan. Load it when you are ready \u2014 you will not lose your place until you do.'
+        ? 'The agent revised the plan. Load it when you are ready \u2014 you will keep your place.'
         : 'The plan changed on disk. Your unsaved work is safe \u2014 reload when you are ready.'));
     var now = button('charter-btn', 'reload-now', 'Reload now');
     now.addEventListener('click', navigate, false);
@@ -4681,7 +4954,12 @@ window.CharterAnnotate = (function () {
       // Separate from onViewportChange, which is also the (hot) scroll handler: a resize can make a
       // diagram fit that did not, or the reverse, and that re-evaluation must not run on every scroll.
       window.addEventListener('resize', onDiagramResize, false);
+      document.addEventListener('pointerdown', onAnyPointerDown, true);
       document.addEventListener('click', onClick, true);
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener('resize', syncKeyboardInset, false);
+        window.visualViewport.addEventListener('scroll', syncKeyboardInset, false);
+      }
       // The radio-deselect pair (Charter #63). mousedown samples the pre-activation state; the click that
       // follows acts on it. Registered AFTER onClick so the annotation gesture still sees the click first.
       document.addEventListener('mousedown', onQuestionPointerDown, true);
@@ -4698,6 +4976,7 @@ window.CharterAnnotate = (function () {
     }
     ensureUi();
     wireQuestionForms();
+    wireTapTargets();
     // Mermaid renders asynchronously and normally has not finished yet, so this installs the watchers and
     // the views appear as each <svg> lands.
     scanDiagrams();
@@ -4705,6 +4984,7 @@ window.CharterAnnotate = (function () {
 
     state.started = true;
     emit('ready', { hasKey: !!state.key });
+    restorePlace();
 
     // Hydrate the pending queue, the folded review log, and the round state ONCE, here. A live reload is a
     // full navigation, so init() runs again on the new document — re-fetching inside the reload handler would
@@ -4729,7 +5009,14 @@ window.CharterAnnotate = (function () {
       window.removeEventListener('scroll', onViewportChange, true);
       window.removeEventListener('resize', onViewportChange, false);
       window.removeEventListener('resize', onDiagramResize, false);
+      document.removeEventListener('pointerdown', onAnyPointerDown, true);
       document.removeEventListener('click', onClick, true);
+      if (window.visualViewport) {
+        window.visualViewport.removeEventListener('resize', syncKeyboardInset, false);
+        window.visualViewport.removeEventListener('scroll', syncKeyboardInset, false);
+      }
+      document.documentElement.style.removeProperty('--charter-keyboard');
+      if (!document.documentElement.getAttribute('style')) document.documentElement.removeAttribute('style');
       document.removeEventListener('mousedown', onQuestionPointerDown, true);
       document.removeEventListener('click', onQuestionClick, true);
       document.removeEventListener('mouseup', onMouseUp, false);
@@ -4741,6 +5028,8 @@ window.CharterAnnotate = (function () {
       document.removeEventListener('keydown', onExpandKeyDown, false);
     }
     unwireQuestionForms();
+    unwireTapTargets();
+    if (state.releasePlace) state.releasePlace();
     if (state.ageTicker) { window.clearInterval(state.ageTicker); state.ageTicker = 0; }
     // Give the column back: a disposed SDK must leave the document indistinguishable from the exported
     // artifact's, layout included.
@@ -4774,7 +5063,7 @@ window.CharterAnnotate = (function () {
     // Back to NOT READ, not to "read and empty": a disposed SDK has no more standing to answer questions
     // about the review log than one that has never run (Charter #221).
     state.log = { loaded: false, comments: [], diagnostics: [], unreadable: [], selfEmail: null };
-    state.round = { submitted: false, pending: { annotations: 0, answers: 0 } };
+    state.round = { submitted: false, pending: { annotations: 0, answers: 0 }, unsent: false };
     state.staleQueue = null;
     state.staleQueueShown = false;
     state.selectedId = '';

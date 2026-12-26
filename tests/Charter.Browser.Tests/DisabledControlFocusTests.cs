@@ -298,15 +298,15 @@ public sealed partial class ReviewLoopBrowserTests
 
     /// <summary>
     /// Charter #204's anti-steal half, for the panel. Send is disabled here by something the reviewer did NOT
-    /// do — an attached agent draining the queue, which is the ordinary <c>poll --watch</c> case — while they
-    /// are reading a table. Nothing may move.
+    /// do HERE — they sent the round from another device, with the same review open on both (Charter #279) —
+    /// while they are reading a table. Nothing may move. (A drain alone no longer disables Send.)
     ///
     /// <para>This is the control that decides whether the fix is a repair or a claim on focus. The trigger is
     /// "the element being disabled is the one that holds focus", so an automatic re-render can only ever act
     /// on a control the reviewer was already standing on; here they are not, and the same code path runs.</para>
     /// </summary>
     [SkippableFact]
-    public async Task A_drain_that_disables_Send_leaves_a_reviewer_reading_the_plan_where_they_are()
+    public async Task A_hand_off_elsewhere_that_disables_Send_leaves_a_reviewer_reading_the_plan_where_they_are()
     {
         var planPath = NewPlanPath("send-antisteal");
         await File.WriteAllTextAsync(planPath, BadgeGatePlan);
@@ -333,6 +333,7 @@ public sealed partial class ReviewLoopBrowserTests
             await TabToAsync(page, "DIV.table-scroll");
 
             await DrainAnnotationsAsync(server, session);
+            await HandOffElsewhereAsync(server, session);
             await WaitForSendDisabledAsync(page);
 
             // Read ONCE: a second read for the message would be a second chance for focus to be elsewhere,
@@ -340,7 +341,7 @@ public sealed partial class ReviewLoopBrowserTests
             var landed = await FocusIdentityAsync(page);
             Assert.True(
                 landed == "DIV.table-scroll",
-                "Charter #204 — an agent's drain disabled Send and Charter moved the reviewer off the table " +
+                "Charter #204 — a hand-off elsewhere disabled Send and Charter moved the reviewer off the table " +
                     "they were reading, onto " + landed + ". Handing focus on is a repair for a control " +
                     "that took focus away; a repair that fires when nothing was taken is the worse bug.");
 
@@ -357,8 +358,8 @@ public sealed partial class ReviewLoopBrowserTests
     ///
     /// <para>#168 left panel focus opt-IN so an automatic event never moves the caret, and the obvious
     /// reading of that is "only repair a disable the reviewer caused". This does NOT follow that reading, and
-    /// the reason is worth stating: the harm is identical either way. A reviewer poised on Send when an
-    /// attached agent's drain empties the queue is dropped to <c>&lt;body&gt;</c> by a change they did not
+    /// the reason is worth stating: the harm is identical either way. A reviewer poised on Send when the round
+    /// is handed off from another device is dropped to <c>&lt;body&gt;</c> by a change they did not
     /// make — which is #200's premise exactly, not #168's. #168's rule governs focus the SDK does NOT hold;
     /// this fires only when the SDK's own control holds it. So the trigger is the focus, never the cause.</para>
     ///
@@ -368,7 +369,7 @@ public sealed partial class ReviewLoopBrowserTests
     /// <c>&lt;body&gt;</c> in exactly this case.</para>
     /// </summary>
     [SkippableFact]
-    public async Task A_drain_that_disables_Send_under_the_reviewers_finger_still_hands_them_on()
+    public async Task A_hand_off_elsewhere_that_disables_Send_under_the_reviewers_finger_still_hands_them_on()
     {
         var planPath = NewPlanPath("send-drain-focus");
         await File.WriteAllTextAsync(planPath, BadgeGatePlan);
@@ -403,12 +404,13 @@ public sealed partial class ReviewLoopBrowserTests
                     "measure the same rung of the ladder as the hand-off case.");
 
             await DrainAnnotationsAsync(server, session);
+            await HandOffElsewhereAsync(server, session);
             await WaitForSendDisabledAsync(page);
 
             var landed = await FocusIdentityAsync(page);
             Assert.True(
                 landed == "SPAN[panel-hint]",
-                "Charter #204 — an agent's drain took Send away while the reviewer was standing on it and " +
+                "Charter #204 — a hand-off elsewhere took Send away while the reviewer was standing on it and " +
                     "focus went to " + landed + ". The cause was not their gesture, but the focus was " +
                     "theirs and on our control, so the drop is the same one #204 exists to stop.");
 
@@ -421,6 +423,15 @@ public sealed partial class ReviewLoopBrowserTests
     }
 
     // ---- shared helpers ------------------------------------------------------------------------------
+
+    /// <summary>The reviewer pressing Send on another device that has the same review open.</summary>
+    private static async Task HandOffElsewhereAsync(ReviewServer server, ReviewSession session)
+    {
+        using var client = new HttpClient();
+        using var response = await client.PostAsync(
+            new Uri(server.Address, "api/" + Uri.EscapeDataString(session.Key.Value) + "/review/submit"), null);
+        Assert.True(response.IsSuccessStatusCode, $"POST review/submit returned {(int)response.StatusCode}.");
+    }
 
     private static async Task OpenZoomableDiagramAsync(IPage page, ReviewServer server, ReviewSession session)
     {

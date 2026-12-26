@@ -67,4 +67,32 @@ public sealed partial class ReviewLoopBrowserTests
         Assert.DoesNotContain(review.Key, await page.ContentAsync());
         AssertNoBrowserErrors(instrumented);
     }
+
+    /// <summary>
+    /// Approving a machine through the relay's own form. Only a browser proves this: the relay checks the
+    /// <c>Origin</c> header, and a browser sends <c>Origin: null</c> on a form post from a page whose referrer
+    /// policy is <c>no-referrer</c>, so the button was refused while every HttpClient test passed.
+    /// </summary>
+    [SkippableFact]
+    public async Task A_machine_is_approved_by_pressing_the_button_in_a_browser()
+    {
+        await using var relay = await RelayTestHost.StartAsync("alice");
+        var launched = await TryLaunchAsync();
+        Skip.If(launched is null, $"{BrowserEngine.Name}/Playwright unavailable on this host.");
+
+        await using var browser = launched!.Browser;
+        var page = await browser.NewPageAsync(new BrowserNewPageOptions
+        {
+            ExtraHTTPHeaders = new Dictionary<string, string> { [RelayTestHost.LoginHeader] = "alice" },
+        });
+
+        using var http = new HttpClient();
+        var accounts = new Charter.Server.RelayAccountClient(http, relay.Origin);
+        var prompt = await accounts.StartLoginAsync("studio", CancellationToken.None);
+        await page.GotoAsync(prompt.VerifyUrl);
+        await page.ClickAsync("button");
+
+        await page.Locator("h1", new() { HasText = "Machine attached" }).WaitForAsync(new() { Timeout = 10000 });
+        Assert.Equal("alice", (await accounts.PollLoginAsync(prompt.DeviceCode, CancellationToken.None))?.Login);
+    }
 }
