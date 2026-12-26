@@ -142,6 +142,11 @@ internal static class CharterCommands
             // stays single-writer) and without the server writing anything. A reviewer with the page open sees it arrive
             // over the review-log watch that already exists.
             ("reply", BuildReplyRoot),
+
+            // `charter relay login <url> | status | logout`: attach this machine to a review relay the user operates
+            // (Charter #279), so `charter review --relay` can make one review reachable from another device. Charter
+            // ships with no relay address; until `login` has run, no verb makes an outbound connection.
+            ("relay", RelayCommand.BuildRoot),
         };
 
     /// <summary>Every verb name, in dispatch order — what both help surfaces below enumerate.</summary>
@@ -1228,6 +1233,56 @@ internal static class CharterCommands
         return HandoffAnswers.Read(HandoffAnswers.Decode(bytes));
     }
 
+    /// <summary>The line that carries a relayed review's public URL. Agents read the URL after the prefix.</summary>
+    internal const string RelayReadyPrefix = "Charter review relay ready: ";
+
+    // Open the outbound tunnel for a relayed review and print its public URL. Returns null (after saying why on
+    // stderr) when the relay refuses or cannot be reached; the loopback review is already up and stays up.
+    private static (RelayTunnel? Tunnel, string? PublicUrl) StartRelayTunnel(
+        RelayAccount account, ReviewSession session, Uri localAddress)
+    {
+        var directory = RelayConfig.DefaultDirectory();
+        var tunnel = new RelayTunnel(
+            new RelayTunnelOptions
+            {
+                RelayUrl = new Uri(account.Url),
+                Token = account.Token,
+                ReviewId = RelayConfig.ReviewIdFor(directory, session.SourcePath),
+                PlanName = Path.GetFileName(session.SourcePath),
+                LocalAddress = localAddress,
+                Key = session.Key.Value,
+            },
+            message => Console.Error.WriteLine($"charter review: {message}"));
+
+        try
+        {
+            var ready = tunnel.StartAsync();
+            if (!ready.Wait(TimeSpan.FromSeconds(20)))
+            {
+                throw new TimeoutException("the relay did not answer within 20 seconds");
+            }
+
+            Console.WriteLine(RelayReadyPrefix + ready.Result);
+            Console.Out.Flush();
+            return (tunnel, ready.Result);
+        }
+        catch (Exception ex)
+        {
+            var cause = ex is AggregateException { InnerException: not null } aggregate ? aggregate.InnerException! : ex;
+            Console.Error.WriteLine(
+                $"charter review: could not relay this review through {account.Url} ({cause.Message}). "
+                + "It is still being served on loopback.");
+            tunnel.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            return (null, null);
+        }
+    }
+
+    // Closes the relay tunnel when `review` exits, on every path.
+    private sealed class TunnelLifetime(RelayTunnel? tunnel) : IDisposable
+    {
+        public void Dispose() => tunnel?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+    }
+
     // Builds the root command hosting the `review` subcommand wired to Charter.Server.ReviewServer.
     private static RootCommand BuildReviewRoot()
     {
@@ -1246,11 +1301,19 @@ internal static class CharterCommands
                 + "(none of their anchors resolve). Without it they are set aside and reported, never delivered.",
         };
 
+        var relayOption = new Option<bool>("--relay")
+        {
+            Description =
+                "Also make this review reachable from another device through the relay this machine is attached to "
+                + "(`charter relay login <url>`). Off by default: without it Charter makes no outbound connection.",
+        };
+
         var review = new Command("review", "Serve a Charter plan (.charter.md) read-only over the loopback review server.")
         {
             inputArgument,
             noOpenOption,
             keepAnnotationsOption,
+            relayOption,
         };
 
         review.SetAction(parseResult => RunVerb("review", () =>
@@ -1258,11 +1321,27 @@ internal static class CharterCommands
             string inputPath = parseResult.GetValue(inputArgument)!;
             bool noOpen = parseResult.GetValue(noOpenOption);
             bool keepAnnotations = parseResult.GetValue(keepAnnotationsOption);
+            bool relay = parseResult.GetValue(relayOption);
 
             if (!File.Exists(inputPath))
             {
                 Console.Error.WriteLine($"charter review: input plan not found: {inputPath}");
                 return 1;
+            }
+
+            // --relay with no relay attached is an error BEFORE anything starts: it must never fall back to a
+            // loopback-only review that the person at the other device then cannot open (Charter #279).
+            RelayAccount? relayAccount = null;
+            if (relay)
+            {
+                relayAccount = RelayConfig.ReadAccount(RelayConfig.DefaultDirectory());
+                if (relayAccount is null)
+                {
+                    Console.Error.WriteLine(
+                        "charter review: --relay needs a relay, and this machine is not attached to one. "
+                        + "Run `charter relay login <url>` first, or drop --relay for a loopback-only review.");
+                    return 1;
+                }
             }
 
             string planMarkdown = File.ReadAllText(inputPath);
@@ -1326,6 +1405,25 @@ internal static class CharterCommands
             string reviewUrl = session.CapabilityUrl(server.Address);
             Console.WriteLine($"Charter review server ready: {reviewUrl}");
             Console.Out.Flush();
+
+            // The relay line comes AFTER the ready line, which agents parse and which must stay first. A relay
+            // that cannot be reached does not stop the loopback review: it is reported and the review goes on.
+            var (tunnel, relayUrl) = relayAccount is null
+                ? (null, null)
+                : StartRelayTunnel(relayAccount, session, server.Address);
+            using var tunnelLifetime = new TunnelLifetime(tunnel);
+            if (relayUrl is not null && descriptorPath is not null)
+            {
+                // So `charter sessions` can show where the review is reachable. Best-effort, like the first write.
+                try
+                {
+                    SessionRegistry.Write(
+                        sessionsDirectory, SessionDescriptor.ForSession(session, server.Address) with { RelayUrl = relayUrl });
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
 
             if (!noOpen)
             {

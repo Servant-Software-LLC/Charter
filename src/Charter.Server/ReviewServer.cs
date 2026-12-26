@@ -674,8 +674,11 @@ public sealed class ReviewServer : IReviewServer
     /// The per-session key cookie's name. Cookies are scoped by host, not port, so every review server on
     /// 127.0.0.1 shares one jar; the port in the name keeps two servers' keys apart.
     /// </summary>
-    private static string KeyCookieName(HttpListenerRequest request) =>
-        "charter-key-" + request.LocalEndPoint.Port.ToString(CultureInfo.InvariantCulture);
+    private static string KeyCookieName(HttpListenerRequest request) => KeyCookieName(request.LocalEndPoint.Port);
+
+    // Also used by the relay tunnel, which presents the key as this cookie on the requests it replays.
+    internal static string KeyCookieName(int port) =>
+        "charter-key-" + port.ToString(CultureInfo.InvariantCulture);
 
     private static StringComparison PathComparison =>
         OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;

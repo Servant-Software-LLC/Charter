@@ -6,6 +6,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Charter.Core\Charter.Core.csproj" />
+    <ProjectReference Include="..\Charter.Tunnel\Charter.Tunnel.csproj" />
   </ItemGroup>
 
   <ItemGroup>

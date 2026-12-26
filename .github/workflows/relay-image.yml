@@ -1,0 +1,66 @@
+# Builds the review relay's container image (Charter #279).
+#   * a pull request that touches the relay: build only, so the Dockerfile cannot rot unnoticed
+#   * a release tag (vX.Y.Z): build and push ghcr.io/servant-software-llc/charter-relay:{X.Y.Z,latest}
+# Throwaway `-ci.` tags build but do not push, like the binaries in release.yml.
+name: relay image
+
+on:
+  pull_request:
+    paths:
+      - src/Charter.Relay/**
+      - src/Charter.Tunnel/**
+      - global.json
+      - Directory.Build.props
+      - .dockerignore
+      - .github/workflows/relay-image.yml
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Decide whether to push
+        id: plan
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" != *-ci.* ]]; then
+            echo "push=true" >> "$GITHUB_OUTPUT"
+            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          else
+            echo "push=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build
+        run: docker build -f src/Charter.Relay/Dockerfile -t charter-relay:build .
+
+      - name: Smoke test (the image starts and answers its health route)
+        run: |
+          docker run -d --name relay -p 8080:8080 \
+            -e Relay__PublicOrigin=http://localhost:8080 \
+            -e Relay__GitHubClientId=smoke -e Relay__GitHubClientSecret=smoke \
+            --tmpfs /data:uid=1654,gid=1654 charter-relay:build
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://localhost:8080/healthz; then exit 0; fi
+            sleep 1
+          done
+          docker logs relay
+          exit 1
+
+      - name: Push
+        if: steps.plan.outputs.push == 'true'
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          IMAGE=ghcr.io/servant-software-llc/charter-relay
+          docker tag charter-relay:build "$IMAGE:$VERSION"
+          docker tag charter-relay:build "$IMAGE:latest"
+          docker push "$IMAGE:$VERSION"
+          docker push "$IMAGE:latest"

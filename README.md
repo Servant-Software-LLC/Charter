@@ -56,7 +56,7 @@ review it in the browser.
   emitted per file so a large branch stays reviewable in a browser (default 400; `0` removes the cap) — and
   whatever a cap hides is always **reported**, never silently dropped.
 - `charter render <plan.charter.md> -o <out.html>` — renders a plan to one portable HTML artifact.
-- `charter review <plan.charter.md> [--no-open] [--keep-annotations]` — serves the plan over the loopback
+- `charter review <plan.charter.md> [--no-open] [--keep-annotations] [--relay]` — serves the plan over the loopback
   review server (`127.0.0.1`, an ephemeral port, gated on a per-session key) and opens your browser so you
   can annotate elements, text ranges, and diagram nodes **in place**. `--no-open` serves without
   launching a browser. `--keep-annotations` restores notes Charter judged to belong to a *different*
@@ -123,6 +123,10 @@ review it in the browser.
 - `charter sessions [--prune] [--stop-all]` — lists the review servers running on this machine, with the
   plan each is serving. A review server is easy to start and easy to walk away from; this is how you find
   one you have forgotten (and why `dotnet tool update` sometimes reports the binary is in use).
+- `charter relay login <url> | status | logout` — attaches this machine to a **review relay you run
+  yourself**, so that `charter review <plan> --relay` also makes that one review reachable from another
+  device, such as a phone. Optional, and off unless you ask: see
+  [Reviewing from another device](#reviewing-from-another-device).
 - `charter --version` — prints the version.
 
 A typical author → review → handoff pass:
@@ -139,6 +143,44 @@ charter handoff plan.charter.md -o plan.md --answers answers.json
 ```
 
 If you're driving Charter from an agent, a bundled usage skill lives at `skills/charter/`.
+
+## Reviewing from another device
+
+`charter review` serves on `127.0.0.1`, so only a browser on the same machine can open it. When the reviewer
+is somewhere else — on a phone, while an agent at home does the writing — a **relay** gives that one review
+a public address. **Nothing about this is required**, and nothing changes for anyone who does not use it:
+
+- A plain `charter review` behaves exactly as before: loopback only, no outbound connection, no sign-in.
+- Charter ships with **no relay address**. A relay exists for you only after you run
+  `charter relay login <url>` against one you operate.
+- `--relay` with no relay attached is an error that says how to attach one. It never falls back silently.
+
+How it works: the relay is a small always-on service (`src/Charter.Relay`, published as a container image)
+that you run on a server of your own. `charter review <plan> --relay` opens one **outbound** connection to
+it and prints a second line with the public URL:
+
+```
+Charter review server ready: http://127.0.0.1:53211/?key=…
+Charter review relay ready: https://charter.example.com/r/3f9c…/
+```
+
+The reviewer opens the second URL, signs in to the relay, and annotates as usual. The agent keeps draining
+with `charter poll` over loopback and never knows the relay exists.
+
+What it does and does not expose:
+
+- The review server still binds loopback only. The authoring machine accepts no inbound connection.
+- The public URL carries **no capability key**, and the key never leaves the authoring machine. What
+  protects a relayed review is the relay's sign-in (GitHub, against an allow-list of logins).
+- **Plan text passes through the relay in memory.** It is never written to disk there, and the relay logs
+  only the method, path, status and timing of each request. If a plan must not leave your machine, do not
+  relay it.
+- The link is stable for a plan, and works only while that plan's `charter review` is running. Otherwise
+  the relay shows a page saying the authoring session is offline.
+
+Attach a machine once with `charter relay login https://charter.example.com`: it prints a short code that
+you approve in a browser where you are signed in to the relay, so no token is typed or pasted.
+`charter relay status` checks it, and `charter relay logout` removes it.
 
 ## Still ahead
 
@@ -157,6 +199,8 @@ shipped capability *is* the reason:
   files: a teammate pulls the commit and sees the rendered plan with everyone's comments folded in.
   Hosting would also cut against loopback-only and zero-egress. For someone outside the repo,
   `charter export` produces a genuinely self-contained offline artifact.
+  The optional [relay](#reviewing-from-another-device) does not reopen this: it stores nothing and shares
+  nothing. It forwards one owner's own review to that owner's other device, and only when asked to.
 - **Review rounds / diff between rounds** — *git supplies rounds.* A round is a commit, the diff is
   `git diff`, and every review record carries the plan hash it was written against.
 

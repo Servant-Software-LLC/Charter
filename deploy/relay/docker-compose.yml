@@ -1,0 +1,26 @@
+# The Charter review relay (Charter #279) behind a reverse proxy that terminates TLS.
+# Copy this file and .env.example (as .env) to the server, fill in .env, then: docker compose up -d
+services:
+  charter-relay:
+    image: ghcr.io/servant-software-llc/charter-relay:${CHARTER_RELAY_TAG:-latest}
+    container_name: charter-relay
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      Relay__PublicOrigin: ${RELAY_PUBLIC_ORIGIN:?set RELAY_PUBLIC_ORIGIN, e.g. https://charter.example.com}
+      Relay__GitHubClientId: ${RELAY_GITHUB_CLIENT_ID:?set RELAY_GITHUB_CLIENT_ID}
+      Relay__GitHubClientSecret: ${RELAY_GITHUB_CLIENT_SECRET:?set RELAY_GITHUB_CLIENT_SECRET}
+      # Add Relay__AllowedLogins__1, __2, ... for more people.
+      Relay__AllowedLogins__0: ${RELAY_ALLOWED_LOGIN:?set RELAY_ALLOWED_LOGIN to a GitHub login}
+    volumes:
+      # Machine token hashes, the review id table and the cookie-signing keys. No plan text.
+      # Must be writable by uid 1654 (the image's `app` user): chown 1654:1654 ./data
+      - ./data:/data
+    networks:
+      - edge
+    # No ports are published: only the reverse proxy reaches the relay, by name, on this network.
+
+networks:
+  edge:
+    name: ${RELAY_EDGE_NETWORK:-maltby-net}
+    external: true

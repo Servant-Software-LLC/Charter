@@ -82,6 +82,7 @@ window.CharterAnnotate = (function () {
   var state = {
     started: false,
     key: null,           // capability key, read from the page URL's ?key= query string
+    base: '',            // '' on loopback; '/r/<review id>' behind a relay (Charter #279)
     origin: null,        // postMessage target origin (same-origin by default)
     events: null,        // EventSource for /events live reload
     handlers: [],        // local subscribers registered via on()
@@ -173,6 +174,24 @@ window.CharterAnnotate = (function () {
       return new URLSearchParams(window.location.search).get('key');
     } catch (e) {
       return null;
+    }
+  }
+
+  // ---- behind a relay (Charter #279) ---------------------------------------------------
+  // On loopback the page is served from the root and its URL carries the capability key. Through a relay
+  // the same page lives at /r/<review id>/ on the relay's host and its URL carries NO key: the reviewer
+  // signed in at the relay instead, and the real key never leaves the authoring machine. The page then
+  // sends a fixed placeholder where it would send the key, and the authoring machine swaps it for the real
+  // one after the request has left the tunnel. Every request URL below is built from state.base, so the
+  // one script serves both cases.
+  var RELAY_KEY_PLACEHOLDER = 'relay';
+
+  function readRelayBase() {
+    try {
+      var match = /^\/r\/[A-Za-z0-9_-]{16,64}(?=\/)/.exec(window.location.pathname || '');
+      return match ? match[0] : '';
+    } catch (e) {
+      return '';
     }
   }
 
@@ -748,7 +767,7 @@ window.CharterAnnotate = (function () {
       nodeId: annotation.nodeId || null
     };
     emit('submitting', payload);
-    var url = '/api/' + encodeURIComponent(state.key || '') + '/prompts';
+    var url = state.base + '/api/' + encodeURIComponent(state.key || '') + '/prompts';
     return fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -812,7 +831,7 @@ window.CharterAnnotate = (function () {
   // axis) until the next read arrives — and the write that caused the decline is itself about to be drained,
   // which brings one. What is kept is every note the reviewer saved. That trade is not close.
   function hydrate() {
-    var url = '/api/annotations?key=' + encodeURIComponent(state.key || '');
+    var url = state.base + '/api/annotations?key=' + encodeURIComponent(state.key || '');
     var taken = state.queueWrites;
     return fetch(url, { headers: { 'Accept': 'application/json' } }).then(function (res) {
       if (!res.ok) {
@@ -882,7 +901,7 @@ window.CharterAnnotate = (function () {
   }
 
   function hydrateLog() {
-    var url = '/api/review-log?key=' + encodeURIComponent(state.key || '');
+    var url = state.base + '/api/review-log?key=' + encodeURIComponent(state.key || '');
     return fetch(url, { headers: { 'Accept': 'application/json' } }).then(function (res) {
       if (!res.ok) {
         emit('review-log-error', { status: res.status });
@@ -929,7 +948,7 @@ window.CharterAnnotate = (function () {
   }
 
   function annotationUrl(id, action) {
-    return '/api/' + encodeURIComponent(state.key || '') + '/annotations/' + encodeURIComponent(id) +
+    return state.base + '/api/' + encodeURIComponent(state.key || '') + '/annotations/' + encodeURIComponent(id) +
       (action ? ('/' + action) : '');
   }
 
@@ -1214,7 +1233,7 @@ window.CharterAnnotate = (function () {
   // The plan's path, read once. Key-gated like every other read, and kept OUT of emit() — the postMessage
   // broadcast deliberately carries no request URLs, and a local absolute path is the same class of thing.
   function hydrateSession() {
-    var url = '/api/sessions?key=' + encodeURIComponent(state.key || '');
+    var url = state.base + '/api/sessions?key=' + encodeURIComponent(state.key || '');
     return fetch(url, { headers: { 'Accept': 'application/json' } }).then(function (res) {
       if (!res.ok) return null;
       return res.json().then(function (descriptor) {
@@ -1231,7 +1250,7 @@ window.CharterAnnotate = (function () {
   }
 
   function refreshRound() {
-    var url = '/api/review?key=' + encodeURIComponent(state.key || '');
+    var url = state.base + '/api/review?key=' + encodeURIComponent(state.key || '');
     return fetch(url, { headers: { 'Accept': 'application/json' } }).then(function (res) {
       if (!res.ok) {
         emit('round-error', { status: res.status });
@@ -1256,7 +1275,7 @@ window.CharterAnnotate = (function () {
   }
 
   function sendRound() {
-    var url = '/api/' + encodeURIComponent(state.key || '') + '/review/submit';
+    var url = state.base + '/api/' + encodeURIComponent(state.key || '') + '/review/submit';
     emit('round-sending', {});
     return fetch(url, { method: 'POST' }).then(function (res) {
       if (!res.ok) {
@@ -1457,7 +1476,7 @@ window.CharterAnnotate = (function () {
       target: answer.target || null
     };
     emit('answer-submitting', payload);
-    var url = '/api/' + encodeURIComponent(state.key || '') + '/answers';
+    var url = state.base + '/api/' + encodeURIComponent(state.key || '') + '/answers';
     return fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -4500,7 +4519,7 @@ window.CharterAnnotate = (function () {
   function eventsUrl() {
     // /events is capability-gated like every other route, so ride the key on the query
     // string when we have one. The route itself stays literally /events.
-    return state.key ? ('/events?key=' + encodeURIComponent(state.key)) : '/events';
+    return state.base + (state.key ? ('/events?key=' + encodeURIComponent(state.key)) : '/events');
   }
 
   function navigate() {
@@ -4646,6 +4665,13 @@ window.CharterAnnotate = (function () {
     if (state.started) return api;
     options = options || {};
     state.key = options.key || readKey();
+    // A keyless URL under /r/<id>/ is a relayed page (see readRelayBase). A URL that carries a key is a
+    // loopback page whatever its path, so the key always wins.
+    state.base = '';
+    if (!state.key) {
+      state.base = readRelayBase();
+      if (state.base) state.key = RELAY_KEY_PLACEHOLDER;
+    }
     state.origin = options.origin || (window.location && window.location.origin) || null;
 
     if (window.addEventListener) {

@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The wire contract between a relayed `charter review` (the tunnel client in Charter.Server) and the
+       relay service (Charter.Relay). It lives in its own project so both sides compile against the SAME
+       frame types and constants and cannot drift (Charter #279). It has no dependencies on purpose. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+
+</Project>
