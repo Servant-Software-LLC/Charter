@@ -1,4 +1,5 @@
 using System.Net;
+using Charter.Core;
 using Charter.Server;
 using Microsoft.Playwright;
 using Xunit;
@@ -74,12 +75,12 @@ public sealed partial class ReviewLoopBrowserTests
             await page.Locator("form.question .question-submit").TapAsync();
             Assert.Equal(new[] { "Blue" }, await WaitForAnswerValuesAsync(server, session, "q-phone"));
 
-            // The panel is a sheet too, and the round can be sent from it.
+            // The panel takes the whole screen, and the round can be sent from it.
             await page.Locator(Ui("panel-toggle")).TapAsync();
             var panel = (await page.Locator(Ui("panel")).BoundingBoxAsync())!;
             Assert.Equal(PhoneWidth, panel.Width, 1.0);
             Assert.Equal(PhoneHeight, panel.Y + panel.Height, 1.0);
-            Assert.True(panel.Height <= (PhoneHeight * 0.75) + 1, $"the sheet is {panel.Height}px tall");
+            Assert.Equal(PhoneHeight, panel.Height, 1.0);
             await AssertFingerSizedAsync(page, Ui("send-to-agent"));
             await page.Locator(Ui("send-to-agent")).TapAsync();
             await WaitForEventAsync(page, "round-sent");
@@ -159,6 +160,127 @@ public sealed partial class ReviewLoopBrowserTests
     }
 
     [SkippableFact]
+    public async Task On_a_phone_the_notes_are_readable_and_answerable_with_an_agent_listening()
+    {
+        await WithPhonePageAsync(async (page, server, session) =>
+        {
+            const string First = "The first note, long enough to wrap: say which of the two options this paragraph "
+                + "means, and why the other one was left out.";
+            await AnnotateAsync(page, "body > p:nth-of-type(1)", First);
+            await AnnotateAsync(page, "body > p:nth-of-type(2)", "Second note.");
+            await AnnotateAsync(page, "body > p:last-of-type", "Third and last note.");
+
+            // An agent has taken the notes and is waiting for more: the state that offers the breakdown command on a desktop.
+            await DrainAnnotationsAsync(server, session);
+            using var http = new HttpClient();
+            using var listening = new CancellationTokenSource();
+            var poll = http.GetAsync(
+                new Uri(server.Address, "api/poll?key=" + Uri.EscapeDataString(session.Key.Value)), listening.Token);
+            await page.Locator(Ui("breakdown-command")).WaitForAsync(new() { State = WaitForSelectorState.Attached });
+            await page.Locator(Ui("panel-toggle")).TapAsync();
+
+            // Without scrolling: the whole first note, the title and Send. No offer that needs a terminal.
+            var header = (await page.Locator(Ui("panel-header")).BoundingBoxAsync())!;
+            var send = (await page.Locator(Ui("panel-actions")).BoundingBoxAsync())!;
+            var first = (await page.Locator(Ui("item-note")).First.BoundingBoxAsync())!;
+            Assert.Equal(First, await page.Locator(Ui("item-note")).First.InnerTextAsync());
+            Assert.True(first.Y >= header.Y + header.Height && first.Y + first.Height <= send.Y,
+                $"the first note spans {first.Y}-{first.Y + first.Height}; it has {header.Y + header.Height}-{send.Y}");
+            Assert.Equal(PhoneHeight, send.Y + send.Height, 1.0);
+            Assert.True(send.Height <= 80, $"the Send row is {send.Height}px tall");
+            Assert.False(await page.IsVisibleAsync(Ui("breakdown-command")));
+
+            // A tap on a note's text does not leave the notes.
+            await page.Locator(Ui("item-note")).First.TapAsync();
+            Assert.True(await page.IsVisibleAsync(Ui("panel")));
+
+            // Answering the last note with the keyboard up: the note stays readable above the reply box.
+            await page.Locator(Ui("item-reply-btn")).Last.TapAsync();
+            await page.Locator(Ui("composer")).WaitForAsync();
+            await page.EvaluateAsync("() => window.raiseKeyboard(336)");
+            var sheet = (await page.Locator(Ui("composer")).BoundingBoxAsync())!;
+            Assert.Equal(PhoneHeight - 336, sheet.Y + sheet.Height, 1.0);
+            var note = (await page.Locator(Ui("item-note")).Last.BoundingBoxAsync())!;
+            Assert.True(note.Y >= header.Height && note.Y + note.Height <= sheet.Y,
+                $"the answered note spans {note.Y}-{note.Y + note.Height}; the reply box starts at {sheet.Y}");
+
+            await listening.CancelAsync();
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => poll);
+        });
+    }
+
+    [SkippableFact]
+    public async Task On_a_phone_an_answer_written_into_the_plan_does_not_move_the_reader()
+    {
+        // A diagram ABOVE the question: it renders after the reload, and pushes everything below it down.
+        var filler = string.Concat(Enumerable.Range(1, 30).Select(i => $"\nParagraph number {i} of the plan.\n"));
+        var plan = "# Long\n" + filler + "\n:::diagram\nflowchart TD\n  A --> B --> C --> D\n:::\n" + filler.Replace("number", "part")
+            + "\n:::question\n{ \"id\": \"q-place\", \"title\": \"Which?\", \"mode\": \"single\", "
+            + "\"options\": [\"Red\", \"Blue\"], \"target\": \"human\" }\n:::\n" + filler.Replace("number", "piece");
+
+        await WithPhonePageAsync(async (page, server, session) =>
+        {
+            await page.Locator("pre.mermaid svg").WaitForAsync();
+            var blue = page.Locator(Control("q-place", "input[type=radio][value=\"Blue\"]"));
+            await blue.EvaluateAsync("el => window.scrollBy(0, el.getBoundingClientRect().top - 300)");
+            await blue.TapAsync();
+            await page.Locator("form.question .question-submit").TapAsync();
+            await WaitForAnswerValuesAsync(server, session, "q-place");
+            var before = (await blue.BoundingBoxAsync())!.Y;
+
+            // What `charter poll --apply` does: the answer goes into the plan, and the page reloads itself.
+            var text = await File.ReadAllTextAsync(session.SourcePath);
+            await File.WriteAllTextAsync(session.SourcePath, text.Replace("\"target\"", "\"answer\": [\"Blue\"], \"target\""));
+            await WaitForEventAsync(page, "place-restored");
+            await page.Locator("pre.mermaid svg").WaitForAsync();
+
+            await AssertStaysAtAsync(blue, before);
+
+            // From the reader's first touch on, the place is theirs.
+            await page.Locator("h1").EvaluateAsync("() => { window.dispatchEvent(new Event('touchstart')); window.scrollTo(0, 0); }");
+            await page.Locator("h1").EvaluateAsync("el => { el.style.paddingBottom = '50px'; }");
+            await Task.Delay(200);
+            Assert.Equal(0, await page.EvaluateAsync<int>("() => Math.round(window.scrollY)"));
+        }, plan);
+    }
+
+    // Reads the position until it has held still, so a late layout shift is part of what is measured.
+    private static async Task AssertStaysAtAsync(ILocator element, double expected)
+    {
+        var last = double.NaN;
+        for (var steady = 0; steady < 5;)
+        {
+            var now = (await element.BoundingBoxAsync())!.Y;
+            steady = Math.Abs(now - last) < 0.5 ? steady + 1 : 0;
+            last = now;
+            await Task.Delay(100);
+        }
+
+        Assert.True(Math.Abs(last - expected) <= 40, $"it was at {expected}px and is now at {last}px");
+    }
+
+    private static async Task AnnotateAsync(IPage page, string selector, string note)
+    {
+        await page.Locator(selector).TapAsync();
+        await page.FillAsync(Ui("composer-input"), note);
+        var before = await CountEventsAsync(page, "submitted");
+        await page.Locator(Ui("composer-save")).TapAsync();
+        await WaitForEventCountAsync(page, "submitted", before + 1);
+    }
+
+    // Playwright has no on-screen keyboard. This stands in for what iOS does: the visual viewport shrinks from
+    // the bottom while the layout viewport, which position:fixed is laid out against, keeps its height.
+    private const string FakeKeyboard = """
+        (() => {
+          const view = new EventTarget();
+          view.scale = 1; view.offsetTop = 0; let keyboard = 0;
+          Object.defineProperty(view, 'height', { get: () => window.innerHeight - keyboard });
+          Object.defineProperty(window, 'visualViewport', { get: () => view, configurable: true });
+          window.raiseKeyboard = height => { keyboard = height; view.dispatchEvent(new Event('resize')); };
+        })();
+        """;
+
+    [SkippableFact]
     public async Task On_a_phone_a_tapped_link_opens_the_link_not_a_note()
     {
         await WithPhonePageAsync(async (page, _, _) =>
@@ -196,7 +318,14 @@ public sealed partial class ReviewLoopBrowserTests
 
         var session = ReviewSession.Create(planPath);
         using var server = ReviewServer.Start(
-            session, new ReviewServerOptions { BindAddress = IPAddress.Loopback, Port = 0 });
+            session,
+            new ReviewServerOptions
+            {
+                BindAddress = IPAddress.Loopback,
+                Port = 0,
+                // As `charter review` runs it: without a log, a note leaves the list the moment an agent takes it.
+                ReviewLog = new ReviewLogWriter(planPath, new ReviewAuthor("Alice Ng", "alice@example.com")),
+            });
         try
         {
             var launched = await TryLaunchAsync();
@@ -204,6 +333,7 @@ public sealed partial class ReviewLoopBrowserTests
 
             await using var browser = launched!.Browser;
             var instrumented = await NewInstrumentedPageAsync(launched, contextOptions ?? Phone());
+            await instrumented.Page.AddInitScriptAsync(FakeKeyboard);
             await instrumented.Page.GotoAsync(
                 session.CapabilityUrl(server.Address), new PageGotoOptions { WaitUntil = WaitUntilState.Load });
             await WaitForEventAsync(instrumented.Page, "ready");

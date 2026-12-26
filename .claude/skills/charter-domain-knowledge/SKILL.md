@@ -465,7 +465,10 @@ second device stops offering it.
 means something (a link, a control, a live selection, a half-written note) is never taken. **WebKit sends no click for a tap on plain
 content** unless the element or an ancestor below `<body>` has its own click listener, so each top-level block
 gets an empty one; Chromium does not show this, only the WebKit job does. At or below 640px
-the composer and the panel are bottom sheets and saving a note does not open the panel. The phone rules for
+the composer is a bottom sheet and the panel fills the screen and scrolls as one page, without the
+`/plan-breakdown` offer (there is no terminal there); saving a note does not open it. **A live reload keeps the
+reader's place** (`rememberPlace` / `restorePlace`): it is stored as the ids of the nearest blocks, several
+because an edited block gets a new id, and held through late diagram renders until the reader touches anything. The phone rules for
 reading live in `charter.css`; those for the review controls live in the SDK (invariant 1).
 
 **The wake-signal invariant is stated ONCE, in `PendingSignal`:** *the signal is completed iff the owning
